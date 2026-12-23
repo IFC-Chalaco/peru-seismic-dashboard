@@ -1,5 +1,6 @@
 const DATA_URL = "./data/earthquakes_live_curated.csv";
 const META_URL = "./data/dashboard_meta.json";
+const CURATED_HEADER = "objectid,code,event_ts_et,event_date_et,event_time_et,event_ts_utc,lat,lon,magnitud,prof,profundidad,intensidad,departamento,referencia,ultimo,reporte,ingested_at_utc";
 const PERU_VIEW = {
   center: [-9.19, -75.02],
   zoom: 5,
@@ -46,9 +47,8 @@ const state = {
   renderer: null,
   activeRange: "ytd",
   tooltip: null,
-  departmentGrid: new Map(),
-  latestEventKey: "",
-  liveMonitorTimer: null,
+  checkedAt: null,
+  checkFailed: false,
   liveCheckInFlight: false,
   soundEnabled: false,
   audioContext: null,
@@ -60,18 +60,21 @@ document.addEventListener("DOMContentLoaded", () => {
   cacheElements();
   initMap();
   bindEvents();
-  loadDashboard().catch((error) => {
-    console.error(error);
-    showError("The dashboard could not load the published data feed.");
-  });
+  loadDashboard();
 });
 
 function cacheElements() {
   const ids = [
+    "feed-status",
+    "feed-age",
+    "last-run",
     "generated-at",
+    "latest-quake",
+    "last-checked",
+    "check-feed",
+    "feed-warning",
     "coverage-text",
     "row-count",
-    "source-text",
     "filter-summary",
     "start-date",
     "end-date",
@@ -174,104 +177,98 @@ function bindEvents() {
   elements["sound-toggle"].addEventListener("click", toggleSoundAlerts);
 }
 
-async function loadDashboard() {
-  const [rows, meta] = await Promise.all([loadCsvRows(), loadMeta()]);
+function loadDashboard() {
   state.soundEnabled = loadSoundPreference();
   syncSoundToggle();
-  ingestPublishedData(rows, meta, { preserveFilters: false });
-
-  if (!state.allRows.length) {
-    showError("The published website data file is empty.");
-    return;
-  }
-  state.latestEventKey = currentLatestEventKey();
-  startLiveMonitor();
-}
-
-function startLiveMonitor() {
-  if (state.liveMonitorTimer) {
-    window.clearInterval(state.liveMonitorTimer);
-  }
-  state.liveMonitorTimer = window.setInterval(checkForLiveUpdates, LIVE_MONITOR_INTERVAL_MS);
+  elements["check-feed"].addEventListener("click", checkForLiveUpdates);
+  window.addEventListener("online", checkForLiveUpdates);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkForLiveUpdates();
+  });
+  window.setInterval(checkForLiveUpdates, LIVE_MONITOR_INTERVAL_MS);
+  checkForLiveUpdates();
 }
 
 async function checkForLiveUpdates() {
-  if (state.liveCheckInFlight) {
-    return;
-  }
-
+  if (state.liveCheckInFlight) return;
   state.liveCheckInFlight = true;
+  elements["check-feed"].disabled = true;
+  elements["check-feed"].textContent = "Checking…";
+  renderFreshness();
 
   try {
-    const latestKnownKey = state.latestEventKey || currentLatestEventKey();
-    const latestMeta = await loadMeta();
-    if (!latestMeta) {
-      return;
+    const previous = state.allRows[0];
+    const { meta, rows } = await loadSnapshot();
+    if (rows !== state.allRows) {
+      ingestPublishedData(rows, meta, { preserveFilters: Boolean(previous) });
+    } else {
+      state.meta = meta;
     }
+    state.checkedAt = Date.now();
+    state.checkFailed = false;
 
-    if (latestMeta.generated_at_et !== state.meta?.generated_at_et || latestMeta.row_count !== state.meta?.row_count) {
-      state.meta = latestMeta;
-      hydrateMeta();
+    const latest = state.allRows[0];
+    if (previous && latest.eventMs > previous.eventMs &&
+        (latest.code || latest.objectid) !== (previous.code || previous.objectid)) {
+      showLiveToast(latest);
+      playAlertTone(latest);
     }
-
-    const latestRow = normalizeLatestEvent(latestMeta.latest_event);
-    const nextKey = eventIdentity(latestRow);
-    if (!nextKey || nextKey === latestKnownKey) {
-      state.latestEventKey = nextKey || latestKnownKey;
-      return;
-    }
-
-    const freshRows = await loadCsvRows(latestMeta.generated_at_utc || Date.now());
-    ingestPublishedData(freshRows, latestMeta, { preserveFilters: true });
-    showLiveToast(latestRow);
-    playAlertTone(latestRow);
-    state.latestEventKey = nextKey;
   } catch (error) {
-    console.warn("Live monitor check failed", error);
+    state.checkFailed = true;
+    console.warn("Feed check failed", error);
   } finally {
     state.liveCheckInFlight = false;
+    elements["check-feed"].disabled = false;
+    elements["check-feed"].textContent = "Check now";
+    renderFreshness();
   }
 }
 
-function loadCsvRows(cacheStamp = null) {
-  return new Promise((resolve, reject) => {
-    if (typeof Papa === "undefined") {
-      reject(new Error("PapaParse was not loaded."));
-      return;
-    }
-
-    Papa.parse(withCacheBust(DATA_URL, cacheStamp), {
-      download: true,
-      header: true,
-      skipEmptyLines: true,
-      complete: (results) => {
-        if (results.errors && results.errors.length) {
-          reject(results.errors[0]);
-          return;
-        }
-
-        const rows = (results.data || [])
-          .map(parseRow)
-          .filter((row) => row !== null)
-          .sort((left, right) => right.eventMs - left.eventMs);
-        resolve(rows);
-      },
-      error: reject,
-    });
+async function fetchPublished(url) {
+  const response = await fetch(`${url}?v=${Date.now()}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(30000),
   });
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  return response;
 }
 
-async function loadMeta(cacheStamp = null) {
-  try {
-    const response = await fetch(withCacheBust(META_URL, cacheStamp), { cache: "no-store" });
-    if (!response.ok) {
-      return null;
-    }
-    return await response.json();
-  } catch (error) {
-    console.warn("Metadata file unavailable", error);
-    return null;
+async function loadSnapshot() {
+  const meta = await (await fetchPublished(META_URL)).json();
+  const generated = parseUtc(meta.generated_at_utc);
+  if (!Number.isFinite(generated) || generated > Date.now() + 60000 ||
+      generated < parseUtc(state.meta?.generated_at_utc) ||
+      !Number.isInteger(meta.row_count) || meta.row_count < 1) {
+    throw new Error("Invalid or older dashboard metadata.");
   }
+
+  // A Pages rollout can briefly serve metadata and CSV from different commits.
+  // Legacy snapshots are readable, but never certify a live heartbeat.
+  const legacy = !("csv_sha256" in meta) && !("last_run_utc" in meta);
+  if ((legacy && state.meta?.csv_sha256) || (!legacy && !/^[0-9a-f]{64}$/.test(meta.csv_sha256))) {
+    throw new Error("Missing or invalid CSV checksum.");
+  }
+  const unchanged = legacy
+    ? meta.generated_at_utc === state.meta?.generated_at_utc
+    : meta.csv_sha256 === state.meta?.csv_sha256;
+  let rows = state.allRows;
+  if (!unchanged) {
+    const bytes = await (await fetchPublished(DATA_URL)).arrayBuffer();
+    if (!legacy) {
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const hex = Array.from(hash, value => value.toString(16).padStart(2, "0")).join("");
+      if (hex !== meta.csv_sha256) throw new Error("CSV and metadata are out of sync.");
+    }
+    const result = Papa.parse(new TextDecoder().decode(bytes), { header: true, skipEmptyLines: true });
+    if (result.errors.length || result.meta.fields.join(",") !== CURATED_HEADER) {
+      throw new Error("Invalid curated CSV.");
+    }
+    rows = result.data.map(parseRow).filter(Boolean).sort((a, b) => b.eventMs - a.eventMs);
+  }
+  if (rows.length !== meta.row_count || rows[0].event_ts_utc !== meta.latest_event?.event_ts_utc) {
+    throw new Error("Published row count or latest event does not match.");
+  }
+  return { rows, meta };
 }
 
 function ingestPublishedData(rows, meta, options = {}) {
@@ -284,10 +281,8 @@ function ingestPublishedData(rows, meta, options = {}) {
       }
     : null;
 
-  const enrichedRows = enrichMissingDepartments(rows);
-  state.departmentGrid = buildDepartmentGrid(enrichedRows);
-  state.allRows = enrichedRows;
-  state.meta = meta || state.meta;
+  state.allRows = enrichMissingDepartments(rows);
+  state.meta = meta;
 
   hydrateMeta();
   populateFilterOptions(previousFilters?.department || "");
@@ -328,7 +323,7 @@ function parseRow(raw) {
   const departmentKey = canonicalDepartment(raw.departamento) || inferDepartmentFromReference(raw.referencia);
 
   return {
-    objectid: Number(raw.objectid),
+    objectid: String(raw.objectid || ""),
     code: String(raw.code || "").trim(),
     event_ts_et: eventTsEt,
     event_date_et: eventDateEt,
@@ -356,12 +351,8 @@ function parseRow(raw) {
 function hydrateMeta() {
   const minDate = state.meta?.min_event_date_et || state.allRows.at(-1)?.event_date_et || "";
   const maxDate = state.meta?.max_event_date_et || state.allRows[0]?.event_date_et || "";
-  const generatedAt = state.meta?.generated_at_et || state.allRows[0]?.event_ts_et;
-
-  elements["generated-at"].textContent = formatMetaTimestamp(generatedAt);
   elements["coverage-text"].textContent = minDate && maxDate ? `${minDate} to ${maxDate}` : "Coverage unavailable";
-  elements["row-count"].textContent = formatNumber(state.meta?.row_count || state.allRows.length);
-  elements["source-text"].textContent = "Curated feed mirrored into /docs/data and refreshed by GitHub Actions.";
+  elements["row-count"].textContent = formatNumber(state.allRows.length);
 
   elements["start-date"].min = minDate;
   elements["start-date"].max = maxDate;
@@ -475,10 +466,12 @@ function renderSummaryCards(rows) {
   elements["summary-year-max-note"].textContent = yearMax ? `${yearMax.departamento || "Unknown"} · ${formatTemporalLabel(yearMax.event_date_et)}` : `No ${currentYear} event in scope`;
   elements["summary-year-depth"].textContent = avgYearDepth === null ? "No data" : `${avgYearDepth.toFixed(1)} km`;
   elements["summary-year-depth-note"].textContent = avgYearDepth === null ? "No depth records this year" : `Average depth for ${currentYear}`;
-  elements["summary-today-count"].textContent = formatNumber(todayRows.length);
-  elements["summary-today-count-note"].textContent = `Date: ${formatTemporalLabel(todayEt)}`;
-  elements["summary-today-max"].textContent = todayMax ? `M ${todayMax.magnitud.toFixed(1)}` : "No events";
-  elements["summary-today-max-note"].textContent = todayMax ? `${todayMax.departamento || "Unknown"} · ${todayMax.event_time_et} ET` : `No events on ${formatTemporalLabel(todayEt)}`;
+  const uncertain = feedStatus(state.meta, state.checkFailed).status !== "Current";
+  const noEvents = uncertain ? "Unconfirmed" : "No events";
+  elements["summary-today-count"].textContent = uncertain && !todayRows.length ? "—" : formatNumber(todayRows.length);
+  elements["summary-today-count-note"].textContent = uncertain ? "Data may be incomplete" : `Date: ${formatTemporalLabel(todayEt)}`;
+  elements["summary-today-max"].textContent = todayMax ? `M ${todayMax.magnitud.toFixed(1)}` : noEvents;
+  elements["summary-today-max-note"].textContent = todayMax ? `${todayMax.departamento || "Unknown"} · ${todayMax.event_time_et} ET` : formatTemporalLabel(todayEt);
 }
 
 function renderMagnitudeBands(rows) {
@@ -797,29 +790,7 @@ function downloadFilteredCsv() {
     return;
   }
 
-  const csv = Papa.unparse(
-    state.filteredRows.map((row) => ({
-      objectid: row.objectid,
-      code: row.code,
-      event_ts_et: row.event_ts_et,
-      event_date_et: row.event_date_et,
-      event_time_et: row.event_time_et,
-      event_ts_utc: row.event_ts_utc,
-      lat: row.lat,
-      lon: row.lon,
-      magnitud: row.magnitud,
-      magnitude_band: row.magnitudeBand,
-      rag_rating: row.ragRating,
-      prof: row.prof,
-      profundidad: row.profundidad,
-      intensidad: row.intensidad,
-      departamento: row.departamento,
-      referencia: row.referencia,
-      ultimo: row.ultimo,
-      reporte: row.reporte,
-      ingested_at_utc: row.ingested_at_utc,
-    }))
-  );
+  const csv = Papa.unparse(state.filteredRows, { columns: CURATED_HEADER.split(",") });
 
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
@@ -1405,35 +1376,6 @@ function layoutBubbles(items, width, height) {
   return placed;
 }
 
-function currentLatestEventKey() {
-  const latestRow = state.allRows[0] || normalizeLatestEvent(state.meta?.latest_event);
-  return eventIdentity(latestRow);
-}
-
-function normalizeLatestEvent(raw) {
-  if (!raw) {
-    return null;
-  }
-  const parsed = parseRow(raw);
-  if (!parsed) {
-    return null;
-  }
-  const [enriched] = enrichMissingDepartments([parsed], state.departmentGrid);
-  return enriched || parsed;
-}
-
-function eventIdentity(row) {
-  if (!row) {
-    return "";
-  }
-  const parts = [
-    Number.isFinite(row.objectid) ? row.objectid : "",
-    row.code || "",
-    row.event_ts_utc || row.event_ts_et || "",
-  ];
-  return parts.filter(Boolean).join("|");
-}
-
 function showLiveToast(row) {
   if (!row || !elements["toast-host"]) {
     return;
@@ -1585,8 +1527,8 @@ function sampleRows(rows, limit) {
   return output;
 }
 
-function enrichMissingDepartments(rows, existingGrid = null) {
-  const grid = existingGrid || buildDepartmentGrid(rows);
+function enrichMissingDepartments(rows) {
+  const grid = buildDepartmentGrid(rows);
   return rows.map((row) => {
     if (row.departamento_key) {
       return row;
@@ -1841,20 +1783,65 @@ function buildTickIndices(length, maxTicks) {
   return Array.from(indices).sort((left, right) => left - right);
 }
 
-function formatMetaTimestamp(value) {
-  if (!value) {
-    return "Timestamp unavailable";
+function parseUtc(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)) return NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value.replace("Z", ".000Z") ? ms : NaN;
+}
+
+function feedStatus(meta, failed, now = Date.now()) {
+  const heartbeat = parseUtc(meta?.last_run_utc);
+  const valid = heartbeat <= now && heartbeat <= parseUtc(meta?.generated_at_utc);
+  const minutes = valid ? Math.floor((now - heartbeat) / 60000) : null;
+  let status;
+  if (failed) status = "Check failed";
+  else if (!meta) status = "Checking";
+  else if (!valid || !meta.csv_sha256) status = "Unknown";
+  else if (minutes >= 120) status = "Critical";
+  else if (minutes >= 60) status = "Stale";
+  else if (minutes >= 30) status = "Delayed";
+  else if (!Array.isArray(meta.degraded_sources) || meta.degraded_sources.length) status = "Partial";
+  else status = "Current";
+  return { status, minutes };
+}
+
+function formatFeedTime(ms) {
+  if (!Number.isFinite(ms)) return "Unavailable";
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit", second: "2-digit",
+  }).format(ms);
+}
+
+function renderFreshness() {
+  const { status, minutes } = feedStatus(state.meta, state.checkFailed);
+  const badge = elements["feed-status"];
+  badge.dataset.status = status;
+  badge.textContent = status;
+  elements["feed-age"].textContent = minutes === null ? "" :
+    minutes < 1 ? "Just now" : minutes < 60 ? `${minutes} min ago` :
+    `${Math.floor(minutes / 60)} hr ${minutes % 60} min ago`;
+  elements["last-run"].textContent = formatFeedTime(parseUtc(state.meta?.last_run_utc));
+  elements["generated-at"].textContent = formatFeedTime(parseUtc(state.meta?.generated_at_utc));
+  elements["latest-quake"].textContent = formatFeedTime(state.allRows[0]?.eventMs);
+  elements["last-checked"].textContent = formatFeedTime(state.checkedAt);
+
+  const warning = elements["feed-warning"];
+  warning.hidden = status === "Current" || status === "Checking";
+  if (state.checkFailed) {
+    warning.textContent = state.meta
+      ? "Could not verify the update. Showing the last good snapshot."
+      : "Could not load a verified snapshot. Retrying every minute.";
+  } else if (status === "Unknown") {
+    warning.textContent = "No verified live check. Recent counts may be incomplete.";
+  } else {
+    warning.textContent = "Recent earthquakes may be missing from the map and counts.";
   }
-  return value.replace("T", " ").replace(/([+-]\d{2}:\d{2}|Z)$/, " ET");
+  if (state.allRows.length) renderSummaryCards(state.scopedRows);
 }
 
 function formatNumber(value) {
   return new Intl.NumberFormat("en-US").format(value || 0);
-}
-
-function withCacheBust(url, cacheStamp = null) {
-  const stamp = cacheStamp || state.meta?.generated_at_utc || Date.now();
-  return `${url}?v=${encodeURIComponent(stamp)}`;
 }
 
 function formatTemporalLabel(value) {
