@@ -20,7 +20,7 @@ async function check({ age = 35, state = JSON.stringify({ last_run_utc: ago(age)
     },
   };
   const github = {
-    paginate: async () => open ? [{ number: 312, title: '[Alert] IGP seismic feed heartbeat stale' }] : [],
+    paginate: async () => open ? [{ number: 312, title: `[${open === true ? 'Critical' : open}] IGP seismic feed heartbeat stale` }] : [],
     rest: {
       actions: {
         listWorkflowRuns(query) {
@@ -39,9 +39,9 @@ async function check({ age = 35, state = JSON.stringify({ last_run_utc: ago(age)
       },
       issues: {
         getLabel() {},
-        create() { calls.push('open'); return { data: { number: 312 } }; },
+        create({ title }) { calls.push(title.split(' ')[0]); return { data: { number: 312 } }; },
         createComment() { calls.push('comment'); },
-        update({ state }) { calls.push(state); },
+        update({ state, title }) { calls.push(state || title.split(' ')[0]); },
       },
     },
   };
@@ -49,10 +49,13 @@ async function check({ age = 35, state = JSON.stringify({ last_run_utc: ago(age)
   return { calls, failures, summary: core.summary.text };
 }
 
-test('recovers at 20 minutes and files one alert at 30 minutes', async () => {
-  assert.deepEqual((await check({ age: 19.99 })).calls, ['summary']);
-  assert.deepEqual((await check({ age: 20 })).calls, ['list', 'dispatch', 'summary']);
-  assert.deepEqual((await check({ age: 30 })).calls, ['list', 'dispatch', 'open', 'summary']);
+test('warns at 10 and escalates once at 15 on the existing issue', async () => {
+  assert.deepEqual((await check({ age: 9.99 })).calls, ['summary']);
+  assert.deepEqual((await check({ age: 10 })).calls, ['list', 'dispatch', '[Warning]', 'summary']);
+  assert.deepEqual((await check({ age: 14.99, open: 'Warning' })).calls, ['list', 'dispatch', 'summary']);
+  for (const open of ['Warning', 'Alert']) {
+    assert.deepEqual((await check({ age: 15, open })).calls, ['list', 'dispatch', '[Critical]', 'comment', 'summary']);
+  }
   assert.deepEqual((await check({ open: true })).calls, ['list', 'dispatch', 'summary']);
 });
 
@@ -60,17 +63,18 @@ test('dispatch is suppressed for active runs and during a 10-minute cooldown', a
   for (const status of ['queued', 'in_progress', 'waiting', 'pending', 'completed']) {
     const runs = [{ status, created_at: ago(status === 'completed' ? 9 : 40), event: 'workflow_dispatch' }];
     const result = await check({ runs, event: 'workflow_dispatch' });
-    assert.deepEqual(result.calls, ['list', 'open', 'summary']);
+    assert.deepEqual(result.calls, ['list', '[Critical]', 'summary']);
     assert.match(result.summary, /Skipped/);
   }
   const runs = [{ status: 'completed', created_at: ago(10) }];
-  assert.deepEqual((await check({ runs })).calls, ['list', 'dispatch', 'open', 'summary']);
+  assert.deepEqual((await check({ runs })).calls, ['list', 'dispatch', '[Critical]', 'summary']);
 });
 
-test('workflow completion can close a fresh alert but never dispatches or opens one', async () => {
+test('workflow completion can close a fresh alert but can alert but never dispatches', async () => {
   const event = 'workflow_run';
   assert.deepEqual((await check({ event, age: 1, open: true })).calls, ['comment', 'closed', 'summary']);
-  assert.deepEqual((await check({ event })).calls, ['summary']);
+  assert.deepEqual((await check({ event })).calls, ['[Critical]', 'summary']);
+  assert.deepEqual((await check({ event, age: 10, open: 'Warning' })).calls, ['summary']);
   assert.deepEqual((await check({ event, open: true })).calls, ['summary']);
 });
 
@@ -85,7 +89,7 @@ test('invalid, missing, or future heartbeat fails visibly and never resolves the
 
 test('failed dispatch still raises a stale alert and reports the failure', async () => {
   const result = await check({ denied: true });
-  assert.deepEqual(result.calls, ['list', 'dispatch', 'open', 'summary']);
+  assert.deepEqual(result.calls, ['list', 'dispatch', '[Critical]', 'summary']);
   assert.match(result.failures[0], /403/);
   assert.match(result.summary, /Recovery: Failed/);
 });

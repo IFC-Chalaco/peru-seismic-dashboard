@@ -43,8 +43,8 @@ function dashboard() {
 test("freshness uses the heartbeat even if there has been no recent quake", () => {
   const { feedStatus } = dashboard();
   const now = Date.parse(stamp);
-  for (const [age, expected] of [[0, "Current"], [29.99, "Current"], [30, "Delayed"],
-    [60, "Stale"], [120, "Critical"]]) {
+  for (const [age, expected] of [[0, "Current"], [9.99, "Current"], [10, "Warning"],
+    [14.99, "Warning"], [15, "Critical"], [120, "Critical"]]) {
     assert.equal(feedStatus(base, false, now + age * 60000).status, expected);
   }
   for (const last_run_utc of [null, "2026-02-31T00:00:00Z", "bad", "2026-12-22T16:13:28Z"]) {
@@ -52,6 +52,7 @@ test("freshness uses the heartbeat even if there has been no recent quake", () =
   }
   assert.equal(feedStatus({ ...base, degraded_sources: ["reportes"] }, false, now).status, "Partial");
   assert.equal(feedStatus(base, true, now).status, "Check failed");
+  assert.equal(feedStatus(base, true, now + 900000).status, "Critical");
 });
 
 test("unchanged CSV is reused; a correction with the same event code is reloaded silently", async () => {
@@ -73,6 +74,8 @@ test("unchanged CSV is reused; a correction with the same event code is reloaded
 
 test("incomplete rollouts and stale responses preserve the previous verified data and recover", async () => {
   const app = dashboard();
+  // Isolate verification failure from aging of the last good snapshot.
+  app.Date = class extends Date { static now() { return Date.parse(stamp); } };
   await app.checkForLiveUpdates();
   const { meta, checkedAt, allRows } = app.state;
   assert.equal(allRows.length, 1);
