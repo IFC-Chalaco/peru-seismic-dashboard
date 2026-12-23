@@ -104,3 +104,81 @@ test("initial network failure retries, legacy data never shows a live heartbeat"
   assert.equal(app.ui["last-run"].textContent, "Unavailable");
   assert.equal(app.state.allRows.length, 1);
 });
+
+test("daily series includes empty days and uses six prior days in the same department", () => {
+  const app = dashboard();
+  const counts = [5, 1, 2, 1, 1, 2, 3, 0, 2, 2, 1, 3, 1];
+  const rows = counts.flatMap((n, i) =>
+    Array.from({ length: n }, () => ({ event_date_et: "2026-12-" + (10 + i) })));
+  app.state.scopedRows = rows;
+  app.ui["start-date"].min = "2026-12-10";
+  let points;
+  app.drawLineChart = (_, series) => { points = series; };
+  app.renderOccurrenceSeries(rows.slice(12), "2026-12-16", "2026-12-22");
+  assert.deepEqual(Array.from(points, p => p.value), counts.slice(6));
+  assert.equal(points[0].mean, 15 / 7);
+  assert.equal(points.at(-1).mean, 12 / 7);
+  assert.equal(app.ui["occurrence-note"].textContent, "12 events");
+  app.renderOccurrenceSeries(rows, "2026-12-10", "2026-12-22");
+  assert.equal(points[5].mean, undefined);
+  assert.equal(points[6].mean, 15 / 7);
+});
+
+test("missing readings stay out of depth averages and band shares; zero is valid", () => {
+  const app = dashboard();
+  const rows = [["", "4"], ["0", "3.5"], ["12", "4.2"], ["30", "4.3"], ["15", null]].map(
+    ([prof, magnitud]) => app.parseRow({ ...event, prof, magnitud }));
+  assert.equal(app.average(rows.map(row => row.prof)), 14.25);
+  assert.equal(rows.at(-1).magnitudeBand, "Unknown");
+  let matrix;
+  app.drawScatterPlot = (_, points) => assert.equal(points.length, 3);
+  app.drawDepthHeatmap = (_, data) => { matrix = data; };
+  app.renderScatterPlot(rows);
+  assert.equal(matrix.totalCount, 3);
+  assert.equal(matrix.cells[0][1].rowShare, 0.5);
+  assert.equal(matrix.cells[0][2].rowShare, 0.5);
+  assert.equal(matrix.cells[1][2].rowShare, 1);
+  assert.equal(matrix.cells[2][2].rowShare, 0);
+});
+
+test("large scatter samples retain extremes and deep outliers are plotted at their actual depths", () => {
+  const app = dashboard();
+  const rows = Array.from({ length: 2200 }, () => ({ prof: 25, magnitud: 4 }));
+  rows[111].prof = 600;
+  rows[2198].prof = 684;
+  rows[2199].magnitud = 7.2;
+  const sample = app.sampleRows(rows, 1800);
+  assert.equal(new Set(sample).size, 1800);
+  assert.ok(sample.includes(rows[2198]));
+  assert.ok(sample.includes(rows[2199]));
+  const points = [];
+  app.svgNode = (tag, attrs) => ({ tag, attrs });
+  app.attachTooltip = () => {};
+  app.drawScatterPlot({
+    clientWidth: 600, clientHeight: 280, setAttribute() {},
+    appendChild(node) { if (node.tag === "circle") points.push(node.attrs.cx); },
+  }, rows);
+  assert.ok(points[111] < points[2198]);
+  assert.ok(points[2198] < 600);
+});
+
+test("historical depth falls back to numeric profundidad; filtered CSV preserves source fields", () => {
+  const app = dashboard();
+  const old = { ...event, magnitud: "3.7", prof: "", profundidad: "743" };
+  const recent = { ...event, magnitud: "4.1", prof: "0", profundidad: "Superficial" };
+  app.state.filteredRows = [old, recent].map(app.parseRow);
+  assert.equal(app.state.filteredRows[0].prof, 743);
+  assert.equal(app.state.filteredRows[1].prof, 0);
+  assert.equal(app.parseRow({ ...recent, profundidad: "12" }).prof, 0);
+  assert.ok(Number.isNaN(app.parseRow({ ...recent, prof: "" }).prof));
+  let csv;
+  app.Papa.unparse = (data, options) => { csv = { data, ...options }; return ""; };
+  app.Blob = Blob;
+  app.URL = { createObjectURL() {}, revokeObjectURL() {} };
+  app.document.createElement = () => ({ click() {}, remove() {} });
+  app.document.body = { appendChild() {} };
+  app.downloadFilteredCsv();
+  assert.equal(csv.columns.join(","), header);
+  assert.equal(csv.columns.length, 17);
+  assert.deepEqual(csv.data, [old, recent]);
+});

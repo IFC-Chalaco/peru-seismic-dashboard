@@ -6,7 +6,7 @@
   <title>IGP Peru Seismic Monitor</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <link rel="stylesheet" href="./styles.css" />
   <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
@@ -15,247 +15,141 @@
 </head>
 <body>
   <main class="page-shell">
-    <section class="hero panel">
-      <div class="hero-copy">
-        <h1>IGP Peru Seismic Monitor</h1>
-        <p class="hero-text">
-          Explore earthquakes across Peru from IGP records, annual reports and the live feed. All times are Eastern (ET).
-        </p>
-        <p class="hero-credit">Created by: Carlos Guanilo</p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="https://github.com/IFC-Chalaco/peru-seismic-dashboard" target="_blank" rel="noreferrer">Open repository</a>
-          <button id="sound-toggle" class="btn btn-secondary sound-toggle" type="button" aria-pressed="false">Alert sound off</button>
-        </div>
-        <p class="hero-monitor-note">This tab checks for published updates every minute and alerts you to new events.</p>
+    <header class="mast">
+      <h1>
+        <svg viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" rx="13" fill="#294e96"/>
+          <path d="M5 23h7l3-7 4 15 5-22 4 18 3-7 2 3h6" fill="none" stroke="#daeaff" stroke-width="2.3" stroke-linejoin="round"/>
+        </svg>
+        IGP Peru Seismic Monitor
+      </h1>
+      <div class="tools">
+        <button id="sound-toggle" type="button" aria-pressed="false">Alert sound off</button>
+        <button id="check-feed" type="button">Check now</button>
       </div>
+    </header>
 
-      <aside class="hero-status" aria-label="Feed freshness">
-        <div class="feed-heading">
-          <span class="status-label">Feed freshness</span>
-          <button id="check-feed" type="button">Check now</button>
-        </div>
-        <div class="feed-reading">
-          <strong id="feed-status" role="status">Checking</strong>
-          <span id="feed-age"></span>
-        </div>
-        <dl class="feed-times">
-          <dt>Last IGP check</dt><dd id="last-run">—</dd>
-          <dt>CSV generated</dt><dd id="generated-at">—</dd>
-          <dt>Latest earthquake</dt><dd id="latest-quake">—</dd>
-          <dt>Browser last verified</dt><dd id="last-checked">—</dd>
-        </dl>
-        <p class="feed-coverage"><strong id="row-count">—</strong> events · <span id="coverage-text">Loading coverage…</span></p>
-        <p id="feed-warning" hidden></p>
-      </aside>
-    </section>
-
-    <section class="summary-grid">
-      <article class="panel summary-card">
-        <span class="summary-label">Quakes this year</span>
-        <strong id="summary-year-count">-</strong>
-        <p id="summary-year-count-note">Loading current-year count</p>
-      </article>
-      <article class="panel summary-card">
-        <span class="summary-label">Highest magnitude this year</span>
-        <strong id="summary-year-max">-</strong>
-        <p id="summary-year-max-note">Loading current-year high</p>
-      </article>
-      <article class="panel summary-card">
-        <span class="summary-label">Average depth this year</span>
-        <strong id="summary-year-depth">-</strong>
-        <p id="summary-year-depth-note">Loading current-year depth</p>
-      </article>
-      <article class="panel summary-card">
-        <span class="summary-label">Quakes today</span>
-        <strong id="summary-today-count">-</strong>
-        <p id="summary-today-count-note">Loading today count</p>
-      </article>
-      <article class="panel summary-card">
-        <span class="summary-label">Highest magnitude today</span>
-        <strong id="summary-today-max">-</strong>
-        <p id="summary-today-max-note">Loading today high</p>
-      </article>
-    </section>
-
-    <section class="panel controls-panel">
-      <div class="panel-head">
-        <div>
-          <p class="panel-kicker">Filter events in Eastern Time</p>
-          <h2>Dashboard controls</h2>
-        </div>
-        <p id="filter-summary" class="muted-text">Loading filters...</p>
+    <aside class="feed panel" aria-label="Feed freshness in Eastern Time">
+      <div class="feed-state">
+        <strong id="feed-status" role="status">Checking</strong>
+        <span id="feed-age"></span>
       </div>
+      <dl class="feed-times">
+        <div><dt>Last IGP check</dt><dd id="last-run">—</dd></div>
+        <div><dt>CSV generated</dt><dd id="generated-at">—</dd></div>
+        <div><dt>Latest earthquake</dt><dd id="latest-quake">—</dd></div>
+        <div><dt>Browser last verified</dt><dd id="last-checked">—</dd></div>
+      </dl>
+      <p id="feed-warning" role="status" hidden></p>
+    </aside>
 
-      <div class="quick-range-wrap">
-        <button class="chip" data-range="7" type="button">Last 7D</button>
-        <button class="chip" data-range="30" type="button">Last 30D</button>
-        <button class="chip" data-range="90" type="button">Last 90D</button>
-        <button class="chip active" data-range="ytd" type="button">YTD</button>
-        <button class="chip" data-range="all" type="button">All history</button>
+    <section class="overview" aria-label="Department overview">
+      <div class="section-head">
+        <h2>Overview <small id="scope-name"></small></h2>
+        <span>Eastern Time (ET)</span>
       </div>
-
-      <div class="filter-grid">
-        <label class="field">
-          <span>Start date</span>
-          <input id="start-date" type="date" />
-        </label>
-        <label class="field">
-          <span>End date</span>
-          <input id="end-date" type="date" />
-        </label>
-        <label class="field">
-          <span>Department</span>
-          <select id="department-select">
-            <option value="">All departments</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="control-actions">
-        <button id="apply-filters" class="btn btn-primary" type="button">Apply filters</button>
-        <button id="reset-filters" class="btn btn-secondary" type="button">Reset</button>
-        <button id="download-filtered" class="btn btn-secondary" type="button">Download filtered CSV</button>
+      <div class="summary-grid">
+        <article class="panel metric">
+          <h3>Earthquakes this year</h3>
+          <strong id="summary-year-count">—</strong>
+          <p id="summary-year-count-note"></p>
+          <svg id="spark-count" class="spark" role="img" aria-label="Monthly event count, current year" viewBox="0 0 240 44" preserveAspectRatio="none"></svg>
+        </article>
+        <article class="panel metric">
+          <h3>Peak magnitude this year</h3>
+          <strong id="summary-year-max">—</strong>
+          <p id="summary-year-max-note"></p>
+          <svg id="spark-max" class="spark" role="img" aria-label="Monthly peak magnitude, current year" viewBox="0 0 240 44" preserveAspectRatio="none"></svg>
+        </article>
+        <article class="panel metric">
+          <h3>Mean depth this year</h3>
+          <strong id="summary-year-depth">—</strong>
+          <p id="summary-year-depth-note"></p>
+          <svg id="spark-depth" class="spark" role="img" aria-label="Monthly mean depth (km), current year" viewBox="0 0 240 44" preserveAspectRatio="none"></svg>
+        </article>
+        <article class="panel metric today">
+          <h3>Earthquakes today</h3>
+          <strong id="summary-today-count">—</strong>
+          <p id="summary-today-count-note"></p>
+          <div class="today-peak">
+            <span>Peak <b id="summary-today-max">—</b></span>
+            <span id="summary-today-max-note"></span>
+          </div>
+        </article>
       </div>
     </section>
 
-    <section class="insight-grid">
-      <article class="panel chart-panel">
-        <div class="panel-head compact">
-          <div>
-            <p class="panel-kicker">Classification view</p>
-            <h2>Seismic magnitude profile</h2>
-          </div>
-          <p id="band-note" class="muted-text"></p>
-        </div>
-        <div id="band-chart" class="band-chart"></div>
-      </article>
+    <section class="filters" aria-label="Event filters">
+      <div class="ranges" aria-label="Quick date ranges">
+        <button data-range="7" type="button">7D</button>
+        <button data-range="30" type="button">30D</button>
+        <button data-range="90" type="button">90D</button>
+        <button data-range="ytd" type="button">YTD</button>
+        <button data-range="all" type="button">All history</button>
+      </div>
+      <label><span>From</span><input id="start-date" type="date" /></label>
+      <label><span>To</span><input id="end-date" type="date" /></label>
+      <label class="department"><span>Department</span>
+        <select id="department-select"><option value="">All departments</option></select>
+      </label>
+      <div class="tools">
+        <button id="apply-filters" class="primary" type="button">Apply</button>
+        <button id="reset-filters" type="button">Reset</button>
+        <button id="download-filtered" type="button" title="Download filtered CSV" aria-label="Download filtered CSV">
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 2v11m-5-5 5 5 5-5M3 13v4h14v-4" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="none"/></svg>CSV
+        </button>
+      </div>
+    </section>
+    <p id="error-banner" role="alert" hidden></p>
 
+    <section class="grid main-grid" aria-label="Selected earthquakes">
       <article class="panel chart-panel">
-        <div class="panel-head compact">
-          <div>
-            <p class="panel-kicker">Seismic occurrences</p>
-            <h2>Daily time series</h2>
-          </div>
-          <p id="occurrence-note" class="muted-text"></p>
+        <div class="panel-head">
+          <h2>Seismic activity</h2><strong id="occurrence-note" class="stat"></strong>
         </div>
-        <div class="dual-series-grid">
-          <section class="mini-series">
-            <div class="mini-series-head">
-              <h3>Daily occurrences</h3>
-              <p class="muted-text">Event count by ET day</p>
-            </div>
-            <div class="svg-wrap compact">
-              <svg id="occurrence-chart" class="chart-svg" viewBox="0 0 700 280" preserveAspectRatio="none"></svg>
-            </div>
-          </section>
-          <section class="mini-series">
-            <div class="mini-series-head">
-              <h3>7-day rolling average</h3>
-              <p id="rolling-note" class="muted-text"></p>
-            </div>
-            <div class="svg-wrap compact">
-              <svg id="rolling-chart" class="chart-svg" viewBox="0 0 700 280" preserveAspectRatio="none"></svg>
-            </div>
-          </section>
+        <p id="filter-summary" class="note"></p>
+        <div class="legend">
+          <span><i></i>Daily events</span><span><i class="avg"></i>7-day average</span>
         </div>
+        <svg id="occurrence-chart" class="chart" viewBox="0 0 700 280" role="group" aria-label="Daily events and trailing seven-day mean"></svg>
+      </article>
+      <article class="panel chart-panel bands">
+        <h2>Magnitude distribution</h2>
+        <p id="band-note" class="note"></p>
+        <div id="band-chart"></div>
       </article>
     </section>
 
-    <section class="insight-grid">
+    <section class="grid main-grid" aria-label="Epicenters">
       <article class="panel chart-panel">
-        <div class="panel-head compact">
-          <div>
-            <p class="panel-kicker">Historical cadence</p>
-            <h2>Earthquakes per month and year</h2>
-          </div>
-        </div>
-        <div class="dual-series-grid">
-          <section class="mini-series">
-            <div class="mini-series-head">
-              <h3>Monthly time series</h3>
-              <p id="month-note" class="muted-text"></p>
-            </div>
-            <div class="svg-wrap compact">
-              <svg id="month-chart" class="chart-svg" viewBox="0 0 700 280" preserveAspectRatio="none"></svg>
-            </div>
-          </section>
-          <section class="mini-series">
-            <div class="mini-series-head">
-              <h3>Yearly time series</h3>
-              <p id="year-note" class="muted-text"></p>
-            </div>
-            <div class="svg-wrap compact">
-              <svg id="year-chart" class="chart-svg" viewBox="0 0 700 280" preserveAspectRatio="none"></svg>
-            </div>
-          </section>
-        </div>
-      </article>
-
-      <article class="panel chart-panel">
-        <div class="panel-head compact">
-          <div>
-            <p class="panel-kicker">Risk profile</p>
-            <h2>Magnitude vs depth scatterplot</h2>
-          </div>
-          <p id="scatter-note" class="muted-text"></p>
-        </div>
-        <div id="scatter-legend" class="scatter-legend"></div>
-        <div class="dual-series-grid">
-          <section class="mini-series">
-            <div class="mini-series-head">
-              <h3>Magnitude vs depth</h3>
-              <p class="muted-text">Magnitude band color, depth on x-axis</p>
-            </div>
-            <div class="svg-wrap compact">
-              <svg id="scatter-chart" class="chart-svg" viewBox="0 0 700 320" preserveAspectRatio="none"></svg>
-            </div>
-          </section>
-          <section class="mini-series tight-series">
-            <div class="mini-series-head">
-              <h3>Depth-band pattern</h3>
-              <p id="depth-heatmap-note" class="muted-text"></p>
-            </div>
-            <div class="svg-wrap compact">
-              <svg id="depth-heatmap-chart" class="chart-svg" viewBox="0 0 700 320" preserveAspectRatio="none"></svg>
-            </div>
-          </section>
-        </div>
-      </article>
-    </section>
-
-    <section class="geo-grid">
-      <article class="panel chart-panel">
-        <div class="panel-head compact">
-          <div>
-            <p class="panel-kicker">Regional concentration</p>
-            <h2>Most affected departamentos</h2>
-          </div>
-          <p id="bubble-note" class="muted-text"></p>
-        </div>
-        <div class="svg-wrap bubble-wrap">
-          <svg id="bubble-chart" class="chart-svg" viewBox="0 0 700 430" preserveAspectRatio="xMidYMid meet"></svg>
-        </div>
-      </article>
-
-      <article class="panel map-panel">
-        <div class="panel-head compact">
-          <div>
-            <p class="panel-kicker">Spatial view</p>
-            <h2>Epicenter map</h2>
-          </div>
-          <p id="map-note" class="muted-text">Map will render after data loads</p>
-        </div>
+        <div class="panel-head"><h2>Epicenter map</h2><button id="fit-map" type="button">Fit events</button></div>
+        <p id="map-note" class="note"></p>
+        <p class="note" role="status" id="tile-warning" hidden>Some background map tiles are unavailable.</p>
         <div id="map" aria-label="Peru earthquake map"></div>
+      </article>
+      <article class="panel chart-panel">
+        <h2>Events by region</h2>
+        <p id="region-note" class="note"></p>
+        <div id="regions"></div>
+      </article>
+    </section>
+
+    <section class="grid" aria-label="Depth analysis">
+      <article class="panel chart-panel">
+        <h2>Magnitude vs. depth</h2>
+        <p id="scatter-note" class="note"></p>
+        <div id="scatter-legend" class="legend"></div>
+        <svg id="scatter-chart" class="chart" viewBox="0 0 700 300" role="group" aria-label="Magnitude by focal depth in km"></svg>
+      </article>
+      <article class="panel chart-panel">
+        <h2>Magnitude by depth band</h2>
+        <p id="depth-heatmap-note" class="note"></p>
+        <div id="depth-heatmap-chart"></div>
       </article>
     </section>
 
     <section class="panel table-panel">
       <div class="panel-head">
-        <div>
-          <p class="panel-kicker">Operational feed</p>
-          <h2>Recent events</h2>
-        </div>
-        <p id="table-count" class="muted-text"></p>
+        <h2>Recent events</h2><span id="table-count" class="note"></span>
       </div>
       <div class="table-wrap">
         <table>
@@ -279,12 +173,28 @@
       </div>
     </section>
 
-    <section class="panel footer-panel">
-      <p>
-        Daily occurrence charts use the active ET date range. Month and year trends use the broader department scope so they still show historical shape even when the visible date range is narrow.
-      </p>
-      <p id="error-banner" class="error-banner" hidden></p>
+    <section aria-label="Department history">
+      <div class="section-head">
+        <h2>Historical trends</h2><span>Selected department · All dates</span>
+      </div>
+      <div class="grid">
+        <article class="panel chart-panel">
+          <h2>Monthly events</h2>
+          <p id="month-note" class="note"></p>
+          <svg id="month-chart" class="chart" viewBox="0 0 600 240" role="group" aria-label="Monthly events"></svg>
+        </article>
+        <article class="panel chart-panel">
+          <h2>Annual events</h2>
+          <p id="year-note" class="note"></p>
+          <svg id="year-chart" class="chart" viewBox="0 0 600 240" role="group" aria-label="Annual events"></svg>
+        </article>
+      </div>
     </section>
+
+    <footer>
+      <div>IGP · <strong id="row-count">—</strong> events · <span id="coverage-text"></span></div>
+      <span>Created by Carlos Guanilo · <a href="https://github.com/IFC-Chalaco/peru-seismic-dashboard" target="_blank" rel="noreferrer">Open repository ↗</a></span>
+    </footer>
   </main>
   <div id="toast-host" class="toast-host" aria-live="polite" aria-atomic="false"></div>
   <div id="chart-tooltip" class="chart-tooltip" hidden></div>

@@ -18,22 +18,8 @@ const MAG_BANDS = [
   { label: "Moderate", maxExclusive: 6.0, color: "#f2b535", rag: "Amber" },
   { label: "Strong", maxExclusive: 7.0, color: "#f47a20", rag: "Amber" },
   { label: "Major", maxExclusive: 8.0, color: "#eb4b3c", rag: "Red" },
-  { label: "Big", maxExclusive: 9.0, color: "#b91c1c", rag: "Red" },
-  { label: "Extreme", maxExclusive: Infinity, color: "#7f1d1d", rag: "Red" },
-];
-const BUBBLE_COLORS = [
-  "#9ec8e7",
-  "#8a7f7b",
-  "#ffbe78",
-  "#67b95f",
-  "#c8aa37",
-  "#dca5cc",
-  "#7bc7c6",
-  "#5d84ba",
-  "#ef8d2f",
-  "#b16db3",
-  "#d7d2ce",
-  "#49a2a8",
+  { label: "Big", maxExclusive: 9.0, color: "#ff6079", rag: "Red" },
+  { label: "Extreme", maxExclusive: Infinity, color: "#ff94bc", rag: "Red" },
 ];
 const DEPARTMENT_GRID_SIZE = 1;
 
@@ -59,6 +45,16 @@ const elements = {};
 document.addEventListener("DOMContentLoaded", () => {
   cacheElements();
   initMap();
+  let resizeFrame;
+  const resize = new ResizeObserver(() => {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      if (state.meta) renderCharts();
+    });
+  });
+  resize.observe(elements["occurrence-chart"]);
+  resize.observe(elements["scatter-chart"]);
+  resize.observe(elements["depth-heatmap-chart"]);
   bindEvents();
   loadDashboard();
 });
@@ -96,8 +92,7 @@ function cacheElements() {
     "band-note",
     "occurrence-chart",
     "occurrence-note",
-    "rolling-chart",
-    "rolling-note",
+    "scope-name",
     "month-chart",
     "month-note",
     "year-chart",
@@ -107,8 +102,8 @@ function cacheElements() {
     "scatter-legend",
     "depth-heatmap-chart",
     "depth-heatmap-note",
-    "bubble-chart",
-    "bubble-note",
+    "regions",
+    "region-note",
     "map-note",
     "table-count",
     "recent-events-body",
@@ -126,7 +121,7 @@ function cacheElements() {
 
 function initMap() {
   if (typeof L === "undefined") {
-    showError("Leaflet could not be loaded, so the map is unavailable.");
+    elements["map-note"].textContent = "Map unavailable. The mapping library did not load.";
     return;
   }
 
@@ -135,16 +130,18 @@ function initMap() {
     zoomControl: false,
     preferCanvas: true,
     renderer: state.renderer,
-    scrollWheelZoom: true,
+    scrollWheelZoom: false,
   }).setView(PERU_VIEW.center, PERU_VIEW.zoom);
 
   L.control.zoom({ position: "topright" }).addTo(state.map);
 
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-    subdomains: "abcd",
-    maxZoom: 18,
-  }).addTo(state.map);
+  const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19,
+  });
+  tiles.on("tileerror", () => { document.getElementById("tile-warning").hidden = false; });
+  tiles.on("loading", () => { document.getElementById("tile-warning").hidden = true; });
+  tiles.addTo(state.map);
 
   state.markerLayer = L.layerGroup().addTo(state.map);
 }
@@ -173,6 +170,7 @@ function bindEvents() {
     applyFilters();
   });
 
+  document.getElementById("fit-map").addEventListener("click", renderMap);
   elements["download-filtered"].addEventListener("click", downloadFilteredCsv);
   elements["sound-toggle"].addEventListener("click", toggleSoundAlerts);
 }
@@ -318,11 +316,15 @@ function parseRow(raw) {
   }
 
   const magnitud = parseNumber(raw.magnitud);
-  const prof = parseNumber(raw.prof);
+  // The historical catalog uses profundidad for kilometers; recent reports use it for a label.
+  const reportedDepth = parseNumber(raw.prof);
+  const alternateDepth = parseNumber(raw.profundidad);
+  const prof = Number.isFinite(reportedDepth) ? reportedDepth : alternateDepth;
   const band = magnitudeBand(magnitud);
   const departmentKey = canonicalDepartment(raw.departamento) || inferDepartmentFromReference(raw.referencia);
 
   return {
+    source: raw,
     objectid: String(raw.objectid || ""),
     code: String(raw.code || "").trim(),
     event_ts_et: eventTsEt,
@@ -333,7 +335,7 @@ function parseRow(raw) {
     lon: parseNumber(raw.lon),
     magnitud,
     prof,
-    profundidad: String(raw.profundidad || "").trim(),
+    profundidad: Number.isFinite(alternateDepth) ? "" : String(raw.profundidad || "").trim(),
     intensidad: String(raw.intensidad || "").trim(),
     departamento: formatDepartmentLabel(departmentKey),
     departamento_key: departmentKey,
@@ -413,14 +415,18 @@ function applyQuickRange() {
 function applyFilters() {
   clearError();
 
-  let startDate = elements["start-date"].value || elements["start-date"].min;
-  let endDate = elements["end-date"].value || elements["end-date"].max;
+  if (!state.meta) return;
+  const from = elements["start-date"];
+  const to = elements["end-date"];
+  let startDate = clampIsoDate(from.value || from.min, from.min, from.max);
+  let endDate = clampIsoDate(to.value || to.max, to.min, to.max);
+
   if (startDate && endDate && startDate > endDate) {
     [startDate, endDate] = [endDate, startDate];
-    elements["start-date"].value = startDate;
-    elements["end-date"].value = endDate;
   }
-
+  from.value = startDate;
+  to.value = endDate;
+  state.range = { startDate, endDate };
   const department = elements["department-select"].value;
 
   state.scopedRows = state.allRows.filter((row) => {
@@ -442,13 +448,19 @@ function applyFilters() {
 
   updateFilterSummary(startDate, endDate, department);
   renderSummaryCards(state.scopedRows);
+  renderSparks(state.scopedRows);
   renderMagnitudeBands(state.filteredRows);
+  renderCharts();
+  renderRegions(state.filteredRows);
+  renderMap();
+  renderRecentEvents();
+}
+
+function renderCharts() {
+  const { startDate, endDate } = state.range;
   renderOccurrenceSeries(state.filteredRows, startDate, endDate);
   renderMonthYearSeries(state.scopedRows);
   renderScatterPlot(state.filteredRows);
-  renderBubbleChart(state.filteredRows, startDate, endDate);
-  renderMap();
-  renderRecentEvents();
 }
 
 function renderSummaryCards(rows) {
@@ -458,208 +470,134 @@ function renderSummaryCards(rows) {
   const todayRows = rows.filter((row) => row.event_date_et === todayEt);
   const yearMax = strongestRow(yearRows);
   const todayMax = strongestRow(todayRows);
-  const avgYearDepth = average(rows.filter((row) => row.event_date_et.startsWith(`${currentYear}-`)).map((row) => row.prof));
+  const avgYearDepth = average(yearRows.map(row => row.prof));
 
   elements["summary-year-count"].textContent = formatNumber(yearRows.length);
-  elements["summary-year-count-note"].textContent = `${currentYear} events in current scope`;
-  elements["summary-year-max"].textContent = yearMax ? `M ${yearMax.magnitud.toFixed(1)}` : "No events";
-  elements["summary-year-max-note"].textContent = yearMax ? `${yearMax.departamento || "Unknown"} · ${formatTemporalLabel(yearMax.event_date_et)}` : `No ${currentYear} event in scope`;
+  elements["summary-year-count-note"].textContent = `${currentYear} · Monthly counts`;
+  elements["summary-year-max"].textContent = yearMax ? `M ${yearMax.magnitud.toFixed(1)}` : yearRows.length ? "No data" : "No events";
+  elements["summary-year-max-note"].textContent = yearMax
+    ? `${yearMax.departamento || "Unknown"} · ${shortDateLabel(yearMax.event_date_et)}`
+    : yearRows.length ? "No known magnitudes" : `No ${currentYear} event in scope`;
   elements["summary-year-depth"].textContent = avgYearDepth === null ? "No data" : `${avgYearDepth.toFixed(1)} km`;
-  elements["summary-year-depth-note"].textContent = avgYearDepth === null ? "No depth records this year" : `Average depth for ${currentYear}`;
+  elements["summary-year-depth-note"].textContent = avgYearDepth === null ? "No depth records this year" : `${currentYear} · Monthly means`;
   const uncertain = feedStatus(state.meta, state.checkFailed).status !== "Current";
   const noEvents = uncertain ? "Unconfirmed" : "No events";
   elements["summary-today-count"].textContent = uncertain && !todayRows.length ? "—" : formatNumber(todayRows.length);
   elements["summary-today-count-note"].textContent = uncertain ? "Data may be incomplete" : `Date: ${formatTemporalLabel(todayEt)}`;
-  elements["summary-today-max"].textContent = todayMax ? `M ${todayMax.magnitud.toFixed(1)}` : noEvents;
-  elements["summary-today-max-note"].textContent = todayMax ? `${todayMax.departamento || "Unknown"} · ${todayMax.event_time_et} ET` : formatTemporalLabel(todayEt);
+  elements["summary-today-max"].textContent = todayMax ? `M ${todayMax.magnitud.toFixed(1)}` : todayRows.length ? "No data" : noEvents;
+  elements["summary-today-max-note"].textContent = todayMax ? `${todayMax.departamento || "Unknown"} · ${todayMax.event_time_et.slice(0, 5)}` : formatTemporalLabel(todayEt);
 }
 
 function renderMagnitudeBands(rows) {
-  const container = elements["band-chart"];
-  container.innerHTML = "";
+  const quantities = new Map();
+  for (const row of rows) quantities.set(row.magnitudeBand, (quantities.get(row.magnitudeBand) || 0) + 1);
+  const bands = [...MAG_BANDS];
+  if (quantities.has("Unknown")) bands.push(magnitudeBand(NaN));
+  elements["band-note"].textContent = rows.length ? "Count and share of selected events" : "No events in this range";
+  elements["band-chart"].innerHTML = !rows.length ? "" : bands.map(band => {
+    const n = quantities.get(band.label) || 0;
+    const share = 100 * n / rows.length;
+    return `<div class="band-row">
+      <span class="band-name"><i style="background:${band.color}"></i>${band.label}</span>
+      <div class="bar"><span style="width:${share}%;background:${band.color}"></span></div>
+      <strong>${formatNumber(n)}</strong>
+      <span class="band-share">${n && share < 0.1 ? "&lt;0.1" : share.toFixed(1)}%</span>
+    </div>`;
+  }).join("");
+}
 
-  if (!rows.length) {
-    container.innerHTML = '<div class="chart-empty">No events match the selected date range.</div>';
-    elements["band-note"].textContent = "No band distribution available.";
-    return;
+function renderRegions(rows) {
+  const counts = new Map();
+  for (const row of rows) {
+    const region = row.departamento || "Unknown";
+    counts.set(region, (counts.get(region) || 0) + 1);
   }
-
-  const maxCount = Math.max(
-    ...MAG_BANDS.map((band) => rows.filter((row) => row.magnitudeBand === band.label).length),
-    1
-  );
-
-  MAG_BANDS.forEach((band) => {
-    const count = rows.filter((row) => row.magnitudeBand === band.label).length;
-    const percent = rows.length ? (count / rows.length) * 100 : 0;
-    const row = document.createElement("div");
-    row.className = "band-row";
-    row.innerHTML = `
-      <div class="band-meta-line">
-        <div class="band-name-wrap">
-          <span class="band-swatch" style="background:${band.color}"></span>
-          <span class="band-name">${band.label}</span>
-          <span class="rag-chip">${band.rag}</span>
-        </div>
-        <strong>${formatNumber(count)}</strong>
-      </div>
-      <div class="band-track"><span style="--size:${count / maxCount}; --fill:${band.color}"></span></div>
-      <div class="band-foot">${percent.toFixed(1)}% of filtered events</div>
-    `;
-    container.appendChild(row);
-  });
-
-  elements["band-note"].textContent = `${formatNumber(rows.length)} events in the filtered slice`;
+  const ranked = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const inferred = rows.filter(row => row.departamento_key && !row.source.departamento?.trim()).length;
+  const note = inferred ? ` · ${formatNumber(inferred)} locations inferred` : "";
+  elements["region-note"].textContent = rows.length
+    ? `${ranked.length} of ${counts.size} regions · ${formatNumber(rows.length)} events${note}`
+    : "No regions in the selected range";
+  elements.regions.innerHTML = ranked.map(([name, count]) =>
+    `<div class="region-row"><span>${escapeHtml(name)}</span>
+      <div class="bar"><span style="width:${100 * count / ranked[0][1]}%"></span></div>
+      <strong>${formatNumber(count)}</strong></div>`).join("");
 }
 
 function renderOccurrenceSeries(rows, startDate, endDate) {
-  const buckets = buildDailyBuckets(rows, startDate, endDate);
-  const rollingBuckets = buildRollingAverageSeries(buckets, 7);
-  drawLineChart(elements["occurrence-chart"], buckets, {
-    color: "#0d7a6b",
-    fill: "rgba(13, 122, 107, 0.18)",
-    maxXTicks: 8,
-    yLabel: "Occurrences",
-    tooltipFormatter: (point) => tooltipMarkup(
-      formatTemporalLabel(point.label),
-      `${formatNumber(point.value)} earthquake${point.value === 1 ? "" : "s"}`
-    ),
-  });
-  drawLineChart(elements["rolling-chart"], rollingBuckets, {
-    color: "#1d5f92",
-    fill: "rgba(93, 132, 186, 0.16)",
-    maxXTicks: 8,
-    yLabel: "7-day avg",
-    yTickFormatter: (value) => value.toFixed(1),
-    tooltipFormatter: (point) => tooltipMarkup(
-      formatTemporalLabel(point.label),
-      `${point.value.toFixed(2)} average earthquakes per day over the trailing 7 days`
-    ),
-  });
-  elements["occurrence-note"].textContent = `${formatNumber(rows.length)} events from ${formatTemporalLabel(startDate)} to ${formatTemporalLabel(endDate)}`;
-  elements["rolling-note"].textContent = rollingBuckets.length ? "Smooths short spikes so the trend is easier to read" : "No rolling trend";
+  // Include the prior six days, even when they sit outside the visible window.
+  const first = shiftIsoDate(startDate, -6);
+  const history = buildDailyBuckets(state.scopedRows, first, endDate);
+  const daily = history.slice(6);
+  const rolling = buildRollingAverageSeries(history, 7).slice(6);
+  for (let i = 0; i < daily.length; i++) {
+    if (history[i].label >= elements["start-date"].min) daily[i].mean = rolling[i].value;
+  }
+  elements["occurrence-note"].textContent = `${formatNumber(rows.length)} events`;
+  drawLineChart(elements["occurrence-chart"], daily, "#78acff");
 }
 
 function renderMonthYearSeries(rows) {
-  const monthBuckets = buildRollingMonthBuckets(rows, 24);
-  const yearBuckets = buildYearBuckets(rows);
-
-  drawLineChart(elements["month-chart"], monthBuckets, {
-    color: "#b8812d",
-    fill: "rgba(184, 129, 45, 0.14)",
-    maxXTicks: 7,
-    yLabel: "Monthly events",
-    tooltipFormatter: (point) => tooltipMarkup(
-      formatTemporalLabel(point.label),
-      `${formatNumber(point.value)} earthquake${point.value === 1 ? "" : "s"}`
-    ),
-  });
-  drawLineChart(elements["year-chart"], yearBuckets, {
-    color: "#204d5e",
-    fill: "rgba(32, 77, 94, 0.14)",
-    maxXTicks: 8,
-    yLabel: "Yearly events",
-    tooltipFormatter: (point) => tooltipMarkup(
-      formatTemporalLabel(point.label),
-      `${formatNumber(point.value)} earthquake${point.value === 1 ? "" : "s"}`
-    ),
-  });
-
-  elements["month-note"].textContent = monthBuckets.length ? "Last 24 months in current department and magnitude scope" : "No monthly history";
-  elements["year-note"].textContent = yearBuckets.length ? "Full available yearly history in current department and magnitude scope" : "No yearly history";
+  const months = buildRollingMonthBuckets(rows, 24);
+  const years = buildYearBuckets(rows);
+  drawLineChart(elements["month-chart"], months, "#69e0c2");
+  drawLineChart(elements["year-chart"], years, "#78acff");
+  elements["month-note"].textContent = months.length
+    ? `24 months through ${formatTemporalLabel(months.at(-1).label)} · Last month may be partial` : "No monthly history";
+  elements["year-note"].textContent = years.length
+    ? `${years[0].label} – ${years.at(-1).label} · Last year may be partial` : "No yearly history";
 }
 
 function renderScatterPlot(rows) {
-  const svg = elements["scatter-chart"];
-  const heatmapSvg = elements["depth-heatmap-chart"];
-  const legend = elements["scatter-legend"];
-  legend.innerHTML = "";
+  const valid = rows.filter(row => Number.isFinite(row.magnitud) && Number.isFinite(row.prof) && row.prof >= 0);
+  const points = sampleRows(valid, SCATTER_LIMIT);
+  const labels = new Set(points.map(row => row.magnitudeBand));
+  elements["scatter-legend"].innerHTML = MAG_BANDS.filter(b => labels.has(b.label))
+    .map(b => `<span><i style="background:${b.color}"></i>${b.label}</span>`).join("");
+  elements["scatter-note"].textContent = valid.length > points.length
+    ? `${formatNumber(points.length)} of ${formatNumber(valid.length)} events sampled`
+    : `${formatNumber(valid.length)} events with known magnitude and depth`;
+  drawScatterPlot(elements["scatter-chart"], points);
+  drawDepthHeatmap(elements["depth-heatmap-chart"], buildDepthMagnitudeHeatmap(valid));
+}
 
-  const magnitudeRows = rows.filter((row) => Number.isFinite(row.magnitud));
-  const validRows = magnitudeRows.filter((row) => Number.isFinite(row.prof));
-  if (!magnitudeRows.length) {
-    clearSvg(svg);
-    clearSvg(heatmapSvg);
-    svg.appendChild(emptyText(svg, "No magnitude/depth pairs in the filtered slice."));
-    heatmapSvg.appendChild(emptyText(heatmapSvg, "No depth-band pattern data in the filtered slice."));
-    elements["scatter-note"].textContent = "No scatterplot data.";
-    elements["depth-heatmap-note"].textContent = "No heatmap data.";
-    return;
+function renderSparks(rows) {
+  const today = currentEtDate();
+  const year = today.slice(0, 4);
+  const latest = state.meta?.generated_at_et || "";
+  const last = latest.startsWith(year) ? Math.min(+today.slice(5, 7), +latest.slice(5, 7)) : 0;
+  const monthly = Array.from({ length: last }, () => []);
+  for (const row of rows) {
+    if (row.event_date_et.startsWith(year)) monthly[+row.event_date_et.slice(5, 7) - 1]?.push(row);
   }
-
-  const sampledRows = validRows.length ? sampleRows(validRows, SCATTER_LIMIT) : [];
-  const depthMax = sampledRows.length ? Math.max(10, niceCeiling(percentile(sampledRows.map((row) => row.prof), 0.98), 10)) : 10;
-  const magMax = Math.max(4, niceCeiling(Math.max(...magnitudeRows.map((row) => row.magnitud)), 1));
-  const heatmap = buildDepthMagnitudeHeatmap(validRows);
-  renderScatterLegend(legend, magnitudeRows);
-  if (sampledRows.length) {
-    drawScatterPlot(svg, sampledRows, {
-      xMax: depthMax,
-      yMax: magMax,
-      xLabel: "Depth (km)",
-      yLabel: "Magnitude",
+  const values = {
+    count: monthly.map(month => month.length),
+    max: monthly.map(month => strongestRow(month)?.magnitud ?? null),
+    depth: monthly.map(month => average(month.map(row => row.prof))),
+  };
+  for (const [key, series] of Object.entries(values)) {
+    const svg = document.getElementById("spark-" + key);
+    clearSvg(svg);
+    if (!series.length) continue;
+    const max = Math.max(...series.filter(Number.isFinite), 1);
+    const x = i => series.length === 1 ? 120 : 240 * i / (series.length - 1);
+    const y = v => 41 - v / max * 36;
+    const fill = gradient(svg, "currentColor");
+    svg.appendChild(svgNode("title", {}, series.map((v, i) =>
+      `${shortMonthLabel(year + "-" + (i + 1))}: ${Number.isFinite(v) ? +v.toFixed(1) : "—"}`).join(" · ")));
+    let segment = [];
+    series.forEach((v, i) => {
+      if (!Number.isFinite(v)) return;
+      segment.push([x(i), y(v)]);
+      if (Number.isFinite(series[i + 1])) return;
+      if (segment.length === 1) {
+        svg.appendChild(svgNode("circle", { cx: x(i), cy: y(v), r: 2, fill: "currentColor" }));
+      } else {
+        plotArea(svg, segment, 44, "currentColor", fill);
+      }
+      segment = [];
     });
-  } else {
-    clearSvg(svg);
-    svg.appendChild(emptyText(svg, "No magnitude/depth pairs in the filtered slice."));
   }
-  drawDepthHeatmap(heatmapSvg, heatmap);
-  elements["scatter-note"].textContent = sampledRows.length
-    ? `${formatNumber(sampledRows.length)} sampled points colored by magnitude band and RAG category`
-    : "No depth values are available in the current filtered slice";
-  elements["depth-heatmap-note"].textContent = heatmap.topCell
-    ? `Peak cell: ${heatmap.topCell.magnitudeLabel} · ${heatmap.topCell.depthLabel} · ${(heatmap.topCell.rowShare * 100).toFixed(1)}%`
-    : "No depth-band pattern data";
-}
-
-function renderScatterLegend(container, rows) {
-  const seen = new Set(rows.map((row) => row.magnitudeBand));
-  MAG_BANDS.filter((band) => seen.has(band.label)).forEach((band) => {
-    const item = document.createElement("div");
-    item.className = "legend-item";
-    item.innerHTML = `
-      <span class="legend-swatch" style="background:${band.color}"></span>
-      <span>${band.label}</span>
-      <span class="legend-rag">${band.rag}</span>
-    `;
-    container.appendChild(item);
-  });
-}
-
-function renderBubbleChart(rows, startDate, endDate) {
-  const svg = elements["bubble-chart"];
-  const counts = new Map();
-  rows.forEach((row) => {
-    const department = row.departamento || "Unknown";
-    counts.set(department, (counts.get(department) || 0) + 1);
-  });
-
-  const ranked = Array.from(counts.entries())
-    .sort((left, right) => right[1] - left[1])
-    .slice(0, 12)
-    .map(([label, count], index) => ({
-      label,
-      count,
-      color: BUBBLE_COLORS[index % BUBBLE_COLORS.length],
-    }));
-
-  if (!ranked.length) {
-    clearSvg(svg);
-    svg.appendChild(emptyText(svg, "No department distribution available."));
-    elements["bubble-note"].textContent = `No departamentos match ${formatTemporalLabel(startDate)} to ${formatTemporalLabel(endDate)}.`;
-    return;
-  }
-
-  const width = 700;
-  const height = 430;
-  const maxCount = ranked[0].count || 1;
-  const items = ranked.map((item) => ({
-    ...item,
-    radius: 28 + Math.sqrt(item.count / maxCount) * 84,
-  }));
-  const bubbles = layoutBubbles(items, width, height);
-  drawBubbleChart(svg, bubbles, maxCount);
-  elements["bubble-note"].textContent = `Top ${ranked.length} departamentos from ${formatNumber(rows.length)} filtered events, ${formatTemporalLabel(startDate)} to ${formatTemporalLabel(endDate)}`;
 }
 
 function renderMap() {
@@ -667,6 +605,7 @@ function renderMap() {
     return;
   }
 
+  state.map.invalidateSize();
   state.markerLayer.clearLayers();
   const mappableRows = state.filteredRows.filter((row) => Number.isFinite(row.lat) && Number.isFinite(row.lon));
 
@@ -694,7 +633,7 @@ function renderMap() {
   });
 
   if (bounds.length > 1) {
-    state.map.fitBounds(bounds, { padding: [24, 24] });
+    state.map.fitBounds(bounds, { padding: [16, 16], maxZoom: 9 });
   } else {
     state.map.setView(bounds[0], 7);
   }
@@ -734,8 +673,9 @@ function renderRecentEvents() {
 }
 
 function updateFilterSummary(startDate, endDate, department) {
-  const scope = department ? `Department: ${department}` : "All departments";
-  elements["filter-summary"].textContent = `${formatTemporalLabel(startDate)} to ${formatTemporalLabel(endDate)} · ${scope}`;
+  const scope = department || "All departments";
+  elements["scope-name"].textContent = scope;
+  elements["filter-summary"].textContent = `${formatTemporalLabel(startDate)} – ${formatTemporalLabel(endDate)} · ${scope}`;
 }
 
 function loadSoundPreference() {
@@ -781,6 +721,7 @@ function toggleSoundAlerts() {
 function syncQuickRangeButtons() {
   elements.quickRangeButtons.forEach((button) => {
     button.classList.toggle("active", button.dataset.range === state.activeRange);
+    button.setAttribute("aria-pressed", String(button.dataset.range === state.activeRange));
   });
 }
 
@@ -790,7 +731,8 @@ function downloadFilteredCsv() {
     return;
   }
 
-  const csv = Papa.unparse(state.filteredRows, { columns: CURATED_HEADER.split(",") });
+  // Keep the original fields, not inferred regions or display-only depth conversions.
+  const csv = Papa.unparse(state.filteredRows.map(row => row.source), { columns: CURATED_HEADER.split(",") });
 
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
@@ -819,7 +761,7 @@ function magnitudeBand(magnitude) {
 function buildPopupMarkup(row) {
   return `
     <div class="map-popup">
-      <strong>${escapeHtml(row.code || "Unknown event")}</strong>
+      <strong>${escapeHtml(row.code || "Unknown event")} · ${Number.isFinite(row.magnitud) ? `M ${row.magnitud.toFixed(1)}` : "Magnitude unavailable"}</strong>
       <div>${escapeHtml(row.referencia || row.departamento || "No reference available")}</div>
       <div class="meta-line">${escapeHtml(row.event_date_et)} ${escapeHtml(row.event_time_et || "--")} ET</div>
       <div class="meta-line">${escapeHtml(row.magnitudeBand)} · ${escapeHtml(row.ragRating)} · Depth ${Number.isFinite(row.prof) ? `${row.prof} km` : "--"}</div>
@@ -834,11 +776,11 @@ function buildDailyBuckets(rows, startDate, endDate) {
   });
 
   const output = [];
+  if (!startDate || !endDate) return output;
   let cursor = startDate;
   while (cursor <= endDate) {
     output.push({
       label: cursor,
-      shortLabel: shortDateLabel(cursor),
       value: counts.get(cursor) || 0,
     });
     cursor = shiftIsoDate(cursor, 1);
@@ -899,18 +841,12 @@ function buildDepthMagnitudeHeatmap(rows) {
     { label: "150-300 km", min: 150, max: 300 },
     { label: "300+ km", min: 300, max: Infinity },
   ];
-  const magnitudeBins = MAG_BANDS.map((band) => ({
-    label: band.label,
-    min: band === MAG_BANDS[0] ? 0 : 0,
-    maxExclusive: band.maxExclusive,
-    color: band.color,
-  }));
+  const magnitudeBins = MAG_BANDS;
 
   const cells = depthBins.map((depthBin) =>
     magnitudeBins.map((magnitudeBin) => ({
       depthLabel: depthBin.label,
       magnitudeLabel: magnitudeBin.label,
-      magnitudeColor: magnitudeBin.color,
       count: 0,
     }))
   );
@@ -931,22 +867,9 @@ function buildDepthMagnitudeHeatmap(rows) {
       cell.rowTotal = rowTotal;
       cell.rowShare = rowTotal ? cell.count / rowTotal : 0;
       cell.totalShare = totalCount ? cell.count / totalCount : 0;
-      cell.isRiskBand = ["Moderate", "Strong", "Major", "Big", "Extreme"].includes(cell.magnitudeLabel);
     });
   });
-
-  const flat = cells.flat();
-  const maxRowShare = Math.max(...flat.map((cell) => cell.rowShare), 0);
-  const topCell = flat.filter((cell) => cell.count > 0).sort((left, right) => right.rowShare - left.rowShare || right.count - left.count)[0] || null;
-
-  return {
-    depthBins,
-    magnitudeBins,
-    cells,
-    totalCount,
-    maxRowShare,
-    topCell,
-  };
+  return { depthBins, magnitudeBins, cells, totalCount };
 }
 
 function buildYearBuckets(rows) {
@@ -974,406 +897,210 @@ function buildYearBuckets(rows) {
   return output;
 }
 
-function drawLineChart(svg, series, options) {
-  clearSvg(svg);
-  if (!series.length) {
-    svg.appendChild(emptyText(svg, "No series data available."));
-    return;
+function gradient(svg, color) {
+  const id = svg.id + "-fill";
+  const grad = svgNode("linearGradient", { id, x1: 0, y1: 0, x2: 0, y2: 1 });
+  for (const [offset, alpha] of [[0, .39], [1, .02]]) {
+    grad.appendChild(svgNode("stop", { offset, "stop-color": color, "stop-opacity": alpha }));
   }
+  svg.appendChild(grad);
+  return "url(#" + id + ")";
+}
 
-  const width = 700;
-  const height = Number(svg.getAttribute("viewBox").split(" ")[3] || 320);
-  const pad = { top: 20, right: 28, bottom: 44, left: 48 };
-  const innerWidth = width - pad.left - pad.right;
-  const innerHeight = height - pad.top - pad.bottom;
-  const maxValue = Math.max(...series.map((point) => point.value), 1);
-  const xStep = series.length > 1 ? innerWidth / (series.length - 1) : innerWidth / 2;
-  const yScale = (value) => pad.top + innerHeight - (value / maxValue) * innerHeight;
-  const xScale = (index) => pad.left + (series.length === 1 ? innerWidth / 2 : index * xStep);
-  const tickIndices = buildTickIndices(series.length, options.maxXTicks || 8);
-
-  for (let line = 0; line <= 4; line += 1) {
-    const y = pad.top + (innerHeight / 4) * line;
-    svg.appendChild(
-      svgNode("line", {
-        x1: pad.left,
-        x2: width - pad.right,
-        y1: y,
-        y2: y,
-        class: "grid-line",
-      })
-    );
-
-    const value = maxValue - (maxValue / 4) * line;
-    svg.appendChild(
-      svgNode("text", {
-        x: pad.left - 8,
-        y: y + 4,
-        class: "axis-text",
-        "text-anchor": "end",
-      }, options.yTickFormatter ? options.yTickFormatter(value) : formatNumber(Math.round(value)))
-    );
-  }
-
-  const points = series.map((point, index) => `${xScale(index)},${yScale(point.value)}`);
-  const areaPath = [
-    `M ${pad.left} ${pad.top + innerHeight}`,
-    ...series.map((point, index) => `L ${xScale(index)} ${yScale(point.value)}`),
-    `L ${xScale(series.length - 1)} ${pad.top + innerHeight}`,
-    "Z",
-  ].join(" ");
-
-  svg.appendChild(svgNode("path", { d: areaPath, fill: options.fill || "rgba(14,122,108,0.16)", class: "area-shape" }));
+function plotArea(svg, points, bottom, color, fill) {
+  const line = points.join(" ");
+  svg.appendChild(svgNode("polygon", { points: `${points[0][0]},${bottom} ${line} ${points.at(-1)[0]},${bottom}`, fill }));
   svg.appendChild(svgNode("polyline", {
-    points: points.join(" "),
-    fill: "none",
-    stroke: options.color || "#0d7a6b",
-    "stroke-width": 3,
-    class: "line-path",
+    points: line, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round",
+    "vector-effect": "non-scaling-stroke",
   }));
-
-  series.forEach((point, index) => {
-    const cx = xScale(index);
-    const cy = yScale(point.value);
-    svg.appendChild(svgNode("circle", {
-      cx,
-      cy,
-      r: 3.2,
-      fill: options.color || "#0d7a6b",
-      class: "line-point",
-    }));
-
-    const hitArea = svgNode("circle", {
-      cx,
-      cy,
-      r: 10,
-      fill: "transparent",
-      class: "chart-hit-area",
-    });
-    attachTooltip(hitArea, (event) => {
-      const formatter = options.tooltipFormatter || ((seriesPoint) => tooltipMarkup(formatTemporalLabel(seriesPoint.label), formatNumber(seriesPoint.value)));
-      showTooltip(event, formatter(point));
-    });
-    svg.appendChild(hitArea);
-
-    if (tickIndices.includes(index)) {
-      const anchor = index === 0 ? "start" : index === series.length - 1 ? "end" : "middle";
-      svg.appendChild(
-        svgNode("text", {
-          x: cx,
-          y: height - 12,
-          class: "axis-text",
-          "text-anchor": anchor,
-        }, point.shortLabel || point.label)
-      );
-    }
-  });
-
-  svg.appendChild(
-    svgNode("text", {
-      x: 20,
-      y: pad.top + innerHeight / 2,
-      class: "axis-title",
-      transform: `rotate(-90 20 ${pad.top + innerHeight / 2})`,
-      "text-anchor": "middle",
-    }, options.yLabel || "")
-  );
 }
 
-function drawScatterPlot(svg, rows, options) {
+function frame(svg, left, bottom) {
   clearSvg(svg);
-  const width = 700;
-  const height = 360;
-  const pad = { top: 20, right: 16, bottom: 48, left: 58 };
-  const innerWidth = width - pad.left - pad.right;
-  const innerHeight = height - pad.top - pad.bottom;
+  const w = Math.max(200, svg.clientWidth);
+  const h = svg.clientHeight || 260;
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  return { w, h, left, right: w - 16, top: 16, bottom: h - bottom };
+}
 
-  const xScale = (value) => pad.left + Math.min(value, options.xMax) / options.xMax * innerWidth;
-  const yScale = (value) => pad.top + innerHeight - (value / options.yMax) * innerHeight;
+function tick(svg, x, y, text, anchor = "middle") {
+  svg.appendChild(svgNode("text", { x, y, class: "axis-text", "text-anchor": anchor }, String(text)));
+}
 
-  for (let index = 0; index <= 4; index += 1) {
-    const y = pad.top + (innerHeight / 4) * index;
-    const value = (options.yMax / 4) * (4 - index);
+function drawGrid(svg, box, max, steps) {
+  const y = value => box.bottom - (box.bottom - box.top) * value / max;
+  for (let i = 0; i <= steps; i++) {
+    const value = max * i / steps;
     svg.appendChild(svgNode("line", {
-      x1: pad.left,
-      x2: width - pad.right,
-      y1: y,
-      y2: y,
-      class: "grid-line",
+      x1: box.left, x2: box.right, y1: y(value), y2: y(value), class: "grid-line",
     }));
-    svg.appendChild(svgNode("text", {
-      x: pad.left - 10,
-      y: y + 4,
-      class: "axis-text",
-      "text-anchor": "end",
-    }, value.toFixed(1)));
+    tick(svg, box.left - 9, y(value) + 4, formatNumber(value), "end");
   }
+  return y;
+}
 
-  for (let index = 0; index <= 5; index += 1) {
-    const depth = (options.xMax / 5) * index;
-    const x = pad.left + (innerWidth / 5) * index;
+function drawLineChart(svg, series, color) {
+  const box = frame(svg, 42, 30);
+  if (!series.length) {
+    svg.appendChild(emptyText(svg, "No events available"));
+    return;
+  }
+  const max = Math.max(1, ...series.map(p => Math.max(p.value, p.mean || 0)));
+  const steps = Math.min(4, Math.ceil(max));
+  const upper = Math.ceil(max / steps) * steps;
+  const y = drawGrid(svg, box, upper, steps);
+  const width = box.right - box.left;
+  const x = index => box.left + width * (series.length > 1 ? index / (series.length - 1) : .5);
+  const points = series.map((p, i) => [x(i), y(p.value)]);
+  plotArea(svg, points, box.bottom, color, gradient(svg, color));
+  if (series.length <= 32) {
+    for (const [cx, cy] of points) svg.appendChild(svgNode("circle", { cx, cy, fill: color, r: 3 }));
+  }
+  const means = series.flatMap((p, i) => Number.isFinite(p.mean) ? [[x(i), y(p.mean)]] : []);
+  if (means.length === 1) {
+    svg.appendChild(svgNode("circle", { cx: means[0][0], cy: means[0][1], r: 3, fill: "#ffba77" }));
+  } else if (means.length) {
+    svg.appendChild(svgNode("polyline", { points: means.join(" "), stroke: "#ffba77",
+      "stroke-width": 2.4, "stroke-linejoin": "round", fill: "none" }));
+  }
+  const longSpan = series.length > 365;
+  const ticks = buildTickIndices(series.length, Math.min(10, Math.floor(width / (longSpan ? 106 : 78))));
+  for (const i of ticks) {
+    const p = series[i];
+    const label = p.shortLabel || (longSpan ? formatTemporalLabel(p.label) : shortDateLabel(p.label));
+    const anchor = series.length === 1 ? "middle" : i === 0 ? "start" : i === series.length - 1 ? "end" : "middle";
+    tick(svg, x(i), box.h - 6, label, anchor);
+  }
+  // One pointer target per chart, including the 60+ year daily series.
+  const guide = svgNode("line", { y1: box.top, y2: box.bottom, stroke: "#cedffd", opacity: 0 });
+  const dot = svgNode("circle", { r: 4.5, fill: color, stroke: "white", opacity: 0 });
+  const hit = svgNode("rect", {
+    x: box.left, y: 0, width, height: box.bottom + 6, fill: "transparent",
+    class: "chart-hit-area", tabindex: 0, role: "slider", "aria-label": svg.getAttribute("aria-label"),
+    "aria-valuemin": 0, "aria-valuemax": series.length - 1,
+  });
+  svg.append(guide, dot, hit);
+  let index = series.length - 1;
+  const describe = i => {
+    const p = series[i];
+    const mean = Number.isFinite(p.mean) ? ` · 7-day mean: ${p.mean.toFixed(2)}` : "";
+    const details = `${formatNumber(p.value)} event${p.value === 1 ? "" : "s"}${mean}`;
+    const date = formatTemporalLabel(p.label);
+    hit.setAttribute("aria-valuenow", i);
+    hit.setAttribute("aria-valuetext", date + ": " + details);
+    return tooltipMarkup(date, details);
+  };
+  describe(index);
+  function select(i) {
+    index = Math.max(0, Math.min(series.length - 1, i));
+    const [cx, cy] = points[index];
+    guide.setAttribute("x1", cx);
+    guide.setAttribute("x2", cx);
+    dot.setAttribute("cx", cx);
+    dot.setAttribute("cy", cy);
+    for (const item of [guide, dot]) item.setAttribute("opacity", 1);
+    const rect = svg.getBoundingClientRect();
+    showTooltip({ clientX: rect.left + cx, clientY: rect.top + cy }, describe(index));
+  }
+  function clear() {
+    for (const item of [guide, dot]) item.setAttribute("opacity", 0);
+    hideTooltip();
+  }
+  hit.onpointermove = hit.onpointerdown = event => {
+    const ratio = (event.clientX - hit.getBoundingClientRect().left) / width;
+    select(Math.round(ratio * (series.length - 1)));
+  };
+  hit.onfocus = () => select(index);
+  hit.onkeydown = event => {
+    if (event.key === "Escape") return clear();
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: series.length - 1 };
+    if (Object.hasOwn(next, event.key)) {
+      event.preventDefault();
+      select(next[event.key]);
+    }
+  };
+  hit.onpointerleave = hit.onblur = clear;
+}
+
+function drawScatterPlot(svg, rows) {
+  const box = frame(svg, 38, 48);
+  if (!rows.length) {
+    svg.appendChild(emptyText(svg, "No depth and magnitude pairs"));
+    return;
+  }
+  const steps = box.w < 400 ? 3 : 5;
+  const maxDepth = Math.max(steps * 10, niceCeiling(Math.max(...rows.map(row => row.prof)), steps * 10));
+  const maxMagnitude = Math.max(4, Math.ceil(Math.max(...rows.map(row => row.magnitud))));
+  const x = depth => box.left + (box.right - box.left) * depth / maxDepth;
+  const y = drawGrid(svg, box, maxMagnitude, maxMagnitude);
+  for (let i = 0; i <= steps; i++) {
+    const depth = maxDepth * i / steps;
+    tick(svg, x(depth), box.bottom + 18, depth);
     svg.appendChild(svgNode("line", {
-      x1: x,
-      x2: x,
-      y1: pad.top,
-      y2: height - pad.bottom,
-      class: "grid-line",
+      x1: x(depth), x2: x(depth), y1: box.top, y2: box.bottom, class: "grid-line",
     }));
-    svg.appendChild(svgNode("text", {
-      x,
-      y: height - 16,
-      class: "axis-text",
-      "text-anchor": "middle",
-    }, `${Math.round(depth)}`));
   }
-
-  rows.forEach((row) => {
+  tick(svg, (box.left + box.right) / 2, box.h - 4, "Depth (km)");
+  for (const row of rows) {
     const point = svgNode("circle", {
-      cx: xScale(row.prof),
-      cy: yScale(row.magnitud),
-      r: Math.max(3, Math.min(8, 2 + row.magnitud * 0.7)),
-      fill: row.bandColor,
-      "fill-opacity": 0.78,
-      stroke: "#17313e",
-      "stroke-width": 0.6,
-      class: "scatter-point",
+      cx: x(row.prof), cy: y(row.magnitud), r: 3.5, fill: row.bandColor,
+      "fill-opacity": .72, stroke: "#14203a", "stroke-width": .6, class: "scatter-point",
     });
-    attachTooltip(point, (event) => {
-      showTooltip(
-        event,
-        tooltipMarkup(
-          `${escapeHtml(row.code || "Earthquake")} · ${escapeHtml(row.magnitudeBand)}`,
-          `${Number.isFinite(row.magnitud) ? `Magnitude ${row.magnitud.toFixed(1)}` : "Magnitude unavailable"}<br />${Number.isFinite(row.prof) ? `Depth ${row.prof} km` : "Depth unavailable"}<br />${escapeHtml(formatTemporalLabel(row.event_date_et))} · ${escapeHtml(row.departamento || "Unknown")}`
-        )
-      );
-    });
+    const title = `${escapeHtml(row.code || "Historical event")} · M ${row.magnitud.toFixed(1)} · ${row.prof} km`;
+    attachTooltip(point, event => showTooltip(event, tooltipMarkup(title,
+      `${formatTemporalLabel(row.event_date_et)} · ${escapeHtml(row.departamento || "Unknown")}`)));
     svg.appendChild(point);
-  });
-
-  svg.appendChild(svgNode("text", {
-    x: width / 2,
-    y: height - 2,
-    class: "axis-title",
-    "text-anchor": "middle",
-  }, options.xLabel));
-  svg.appendChild(svgNode("text", {
-    x: 18,
-    y: pad.top + innerHeight / 2,
-    class: "axis-title",
-    transform: `rotate(-90 18 ${pad.top + innerHeight / 2})`,
-    "text-anchor": "middle",
-  }, options.yLabel));
-}
-
-function drawDepthHeatmap(svg, heatmap) {
-  clearSvg(svg);
-  if (!heatmap.totalCount) {
-    svg.appendChild(emptyText(svg, "No depth-band pattern data available."));
-    return;
   }
-
-  const width = 700;
-  const height = 320;
-  const pad = { top: 18, right: 16, bottom: 86, left: 90 };
-  const innerWidth = width - pad.left - pad.right;
-  const innerHeight = height - pad.top - pad.bottom;
-  const colWidth = innerWidth / heatmap.magnitudeBins.length;
-  const rowHeight = innerHeight / heatmap.depthBins.length;
-
-  heatmap.depthBins.forEach((depthBin, rowIndex) => {
-    const y = pad.top + rowIndex * rowHeight;
-    svg.appendChild(svgNode("text", {
-      x: pad.left - 12,
-      y: y + rowHeight / 2 + 4,
-      class: "axis-text",
-      "text-anchor": "end",
-    }, depthBin.label));
-  });
-
-  heatmap.magnitudeBins.forEach((magnitudeBin, colIndex) => {
-    const x = pad.left + colIndex * colWidth + colWidth / 2;
-    const lines = splitAxisLabel(magnitudeBin.label);
-    const label = svgNode("text", {
-      x,
-      y: pad.top + innerHeight + 20 - (lines.length > 1 ? 6 : 0),
-      class: "axis-text heatmap-axis-label",
-      "text-anchor": "middle",
-    });
-    lines.forEach((line, lineIndex) => {
-      label.appendChild(svgNode("tspan", {
-        x,
-        dy: lineIndex === 0 ? 0 : 12,
-      }, line));
-    });
-    svg.appendChild(label);
-  });
-
-  heatmap.cells.forEach((row, rowIndex) => {
-    row.forEach((cell, colIndex) => {
-      const x = pad.left + colIndex * colWidth;
-      const y = pad.top + rowIndex * rowHeight;
-      const opacity = cell.count > 0 ? 0.1 + (cell.rowShare / heatmap.maxRowShare) * 0.9 : 0.05;
-      const rect = svgNode("rect", {
-        x: x + 1,
-        y: y + 1,
-        width: colWidth - 2,
-        height: rowHeight - 2,
-        rx: 8,
-        fill: cell.magnitudeColor,
-        "fill-opacity": opacity.toFixed(3),
-        stroke: cell.isRiskBand ? "rgba(122, 24, 24, 0.36)" : "rgba(22, 40, 48, 0.08)",
-        "stroke-width": cell.isRiskBand ? 1.5 : 1,
-      });
-      attachTooltip(rect, (event) => {
-        showTooltip(
-          event,
-          tooltipMarkup(
-            `${escapeHtml(cell.magnitudeLabel)} · ${escapeHtml(cell.depthLabel)}`,
-            `${formatNumber(cell.count)} earthquakes<br />${(cell.rowShare * 100).toFixed(1)}% of this depth band<br />${(cell.totalShare * 100).toFixed(1)}% of filtered events`
-          )
-        );
-      });
-      svg.appendChild(rect);
-
-      svg.appendChild(svgNode("text", {
-        x: x + colWidth / 2,
-        y: y + rowHeight / 2 + 4,
-        class: "axis-text",
-        "text-anchor": "middle",
-      }, cell.count > 0 ? `${Math.round(cell.rowShare * 100)}%` : ""));
-    });
-  });
-
-  svg.appendChild(svgNode("text", {
-    x: width / 2,
-    y: height - 12,
-    class: "axis-title",
-    "text-anchor": "middle",
-  }, "Magnitude band"));
-  svg.appendChild(svgNode("text", {
-    x: 18,
-    y: pad.top + innerHeight / 2,
-    class: "axis-title",
-    transform: `rotate(-90 18 ${pad.top + innerHeight / 2})`,
-    "text-anchor": "middle",
-  }, "Depth band"));
 }
 
-function drawBubbleChart(svg, bubbles, maxCount) {
-  clearSvg(svg);
-  if (!bubbles.length) {
-    svg.appendChild(emptyText(svg, "No bubble data available."));
-    return;
+function drawDepthHeatmap(target, heatmap) {
+  target.replaceChildren();
+  const vertical = target.clientWidth < 550;
+  const { depthBins, magnitudeBins, cells, totalCount } = heatmap;
+  elements["depth-heatmap-note"].textContent = totalCount
+    ? `Share within each depth band · ${formatNumber(totalCount)} events` : "No known depths and magnitudes";
+  if (!totalCount) return;
+  const grid = document.createElement("div");
+  grid.className = "heat-grid";
+  grid.style.gridTemplateColumns = vertical ? "76px repeat(5,minmax(0,1fr))" : "76px repeat(8,1fr)";
+  function label(text, side = false) {
+    const el = document.createElement("span");
+    el.textContent = text;
+    if (side) el.className = "depth";
+    grid.appendChild(el);
   }
-
-  bubbles.forEach((bubble) => {
-    const circle = svgNode("circle", {
-      cx: bubble.x,
-      cy: bubble.y,
-      r: bubble.radius,
-      fill: bubble.color,
-      "fill-opacity": 0.92,
-      stroke: "rgba(22, 40, 48, 0.22)",
-      "stroke-width": 1.4,
-      class: "bubble-node",
-    });
-    attachTooltip(circle, (event) => {
-      const share = maxCount ? ((bubble.count / maxCount) * 100).toFixed(1) : "0.0";
-      showTooltip(
-        event,
-        tooltipMarkup(
-          escapeHtml(bubble.label),
-          `${formatNumber(bubble.count)} earthquakes in the current filtered slice<br />${share}% of the largest bubble`
-        )
-      );
-    });
-    svg.appendChild(circle);
-
-    const label = splitBubbleLabel(bubble.label);
-    const fontSize = Math.max(10, Math.min(20, bubble.radius / 3.25));
-    const showCount = bubble.radius >= 40;
-    const text = svgNode("text", {
-      x: bubble.x,
-      y: bubble.y - (showCount ? 8 : 4),
-      class: "bubble-label",
-      "text-anchor": "middle",
-      "font-size": fontSize,
-    });
-    label.forEach((line, lineIndex) => {
-      text.appendChild(svgNode("tspan", {
-        x: bubble.x,
-        dy: lineIndex === 0 ? 0 : fontSize * 1.05,
-      }, line));
-    });
-    if (showCount) {
-      text.appendChild(svgNode("tspan", {
-        x: bubble.x,
-        dy: fontSize * 1.12,
-        class: "bubble-count",
-      }, formatNumber(bubble.count)));
-    }
-    svg.appendChild(text);
-  });
-}
-
-function layoutBubbles(items, width, height) {
-  const placed = [];
-  const leadX = Math.max(items[0]?.radius + 18 || 0, width * 0.18);
-  const leadY = height * 0.53;
-  const clusterX = width * 0.58;
-  const clusterY = height * 0.53;
-  const margin = 14;
-  const preferredOffsets = [
-    { x: 12, y: -112 },
-    { x: 132, y: -48 },
-    { x: 234, y: 12 },
-    { x: 118, y: 104 },
-    { x: -48, y: 62 },
-    { x: 216, y: 122 },
-    { x: 84, y: 170 },
-    { x: -18, y: 156 },
-    { x: 300, y: 126 },
-    { x: 286, y: 26 },
-    { x: 156, y: -138 },
-  ];
-
-  items.forEach((item, index) => {
-    if (index === 0) {
-      placed.push({ ...item, x: leadX, y: leadY });
-      return;
-    }
-
-    let position = null;
-    const preferred = preferredOffsets[index - 1];
-    const anchorX = preferred ? clusterX + preferred.x * (width / 700) : clusterX;
-    const anchorY = preferred ? clusterY + preferred.y * (height / 430) : clusterY;
-    for (let spiral = 0; spiral < 420 && !position; spiral += 1) {
-      const angle = spiral * 0.72;
-      const distance = spiral === 0 ? 0 : 6 + spiral * 1.9;
-      const x = anchorX + Math.cos(angle) * distance * 1.02;
-      const y = anchorY + Math.sin(angle) * distance * 0.82;
-      if (x - item.radius < margin || x + item.radius > width - margin) {
-        continue;
+  label(vertical ? "Depth (km)" : "Depth");
+  const columns = vertical ? depthBins : magnitudeBins;
+  const lines = vertical ? magnitudeBins : depthBins;
+  for (const col of columns) label(vertical ? col.label.replace(" km", "") : col.label);
+  lines.forEach((line, i) => {
+    label(line.label, true);
+    columns.forEach((col, j) => {
+      const cell = vertical ? cells[j][i] : cells[i][j];
+      const el = document.createElement("div");
+      el.className = "heat-cell";
+      const pct = cell.rowShare * 100;
+      el.textContent = !cell.rowTotal ? "—" : pct && pct < 1 ? "<1%" : Math.round(pct) + "%";
+      if (cell.count) {
+        el.style.background = `rgba(111,166,255,${.12 + cell.rowShare * .88})`;
+        if (pct > 55) el.style.color = "#081327";
       }
-      if (y - item.radius < margin || y + item.radius > height - margin) {
-        continue;
-      }
-      if (!placed.some((other) => distanceBetween(x, y, other.x, other.y) < item.radius + other.radius + 8)) {
-        position = { ...item, x, y };
-      }
-    }
-
-    if (!position) {
-      position = {
-        ...item,
-        x: Math.min(width - item.radius - margin, clusterX + (index % 4) * 74),
-        y: Math.min(height - item.radius - margin, margin + item.radius + Math.floor(index / 4) * 78),
+      const title = cell.magnitudeLabel + " · " + cell.depthLabel;
+      const details = cell.rowTotal
+        ? `${formatNumber(cell.count)} of ${formatNumber(cell.rowTotal)} events (${pct.toFixed(1)}%)` : "No events at this depth";
+      el.tabIndex = 0;
+      el.setAttribute("aria-label", title + ": " + details);
+      const show = event => showTooltip(event, tooltipMarkup(title, details));
+      attachTooltip(el, show);
+      el.onfocus = () => {
+        const bounds = el.getBoundingClientRect();
+        show({ clientX: bounds.left, clientY: bounds.top });
       };
-    }
-    placed.push(position);
+      grid.appendChild(el);
+    });
   });
-
-  return placed;
+  target.appendChild(grid);
 }
 
 function showLiveToast(row) {
@@ -1499,10 +1226,6 @@ function currentEtDate() {
   return `${year}-${month}-${day}`;
 }
 
-function currentYearFromRows(rows) {
-  return rows.length ? rows[0].event_date_et.slice(0, 4) : currentEtDate().slice(0, 4);
-}
-
 function strongestRow(rows) {
   return rows.reduce((best, row) => {
     if (!Number.isFinite(row.magnitud)) {
@@ -1516,15 +1239,22 @@ function strongestRow(rows) {
 }
 
 function sampleRows(rows, limit) {
-  if (rows.length <= limit) {
-    return rows;
+  if (rows.length <= limit) return rows;
+  // Reserve the axis extremes so that switching to a sample cannot hide a major or deep event.
+  const indices = new Set();
+  for (const key of ["prof", "magnitud"]) {
+    let min = 0, max = 0;
+    rows.forEach((row, i) => {
+      if (row[key] < rows[min][key]) min = i;
+      if (row[key] > rows[max][key]) max = i;
+    });
+    indices.add(min);
+    indices.add(max);
   }
-  const output = [];
-  const step = rows.length / limit;
-  for (let index = 0; index < limit; index += 1) {
-    output.push(rows[Math.floor(index * step)]);
+  for (let i = 0; indices.size < limit; i++) {
+    indices.add(Math.floor(i * rows.length / limit));
   }
-  return output;
+  return Array.from(indices).slice(0, limit).map(i => rows[i]);
 }
 
 function enrichMissingDepartments(rows) {
@@ -1664,6 +1394,7 @@ function formatDepartmentLabel(value) {
 }
 
 function parseNumber(value) {
+  if (value == null || !String(value).trim()) return NaN;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : NaN;
 }
@@ -1674,15 +1405,6 @@ function average(values) {
     return null;
   }
   return filtered.reduce((sum, value) => sum + value, 0) / filtered.length;
-}
-
-function percentile(values, fraction) {
-  const filtered = values.filter((value) => Number.isFinite(value)).sort((left, right) => left - right);
-  if (!filtered.length) {
-    return 0;
-  }
-  const index = Math.max(0, Math.min(filtered.length - 1, Math.floor((filtered.length - 1) * fraction)));
-  return filtered[index];
 }
 
 function niceCeiling(value, step) {
@@ -1696,7 +1418,7 @@ function markerRadius(magnitude) {
   if (!Number.isFinite(magnitude)) {
     return 4;
   }
-  return Math.max(4, Math.min(16, 2.4 + magnitude * 1.8));
+  return Math.max(3, Math.min(12, 1 + (magnitude - 2) * 1.6));
 }
 
 function shortDateLabel(isoDate) {
@@ -1745,29 +1467,6 @@ function shiftMonth(isoDate, deltaMonths) {
   return dt.toISOString().slice(0, 10);
 }
 
-function distanceBetween(ax, ay, bx, by) {
-  return Math.hypot(ax - bx, ay - by);
-}
-
-function splitBubbleLabel(label) {
-  const parts = label.split(" ");
-  if (parts.length === 1) {
-    return parts;
-  }
-  if (parts.length === 2) {
-    return parts;
-  }
-  return [parts.slice(0, Math.ceil(parts.length / 2)).join(" "), parts.slice(Math.ceil(parts.length / 2)).join(" ")];
-}
-
-function splitAxisLabel(label) {
-  const parts = String(label || "").split(" ");
-  if (parts.length <= 1) {
-    return [String(label || "")];
-  }
-  return [parts.slice(0, -1).join(" "), parts[parts.length - 1]];
-}
-
 function buildTickIndices(length, maxTicks) {
   if (!length) {
     return [];
@@ -1810,7 +1509,7 @@ function formatFeedTime(ms) {
   return new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric",
     hour: "numeric", minute: "2-digit", second: "2-digit",
-  }).format(ms);
+  }).format(ms).replace(/, (\d+:)/, "\n$1");
 }
 
 function renderFreshness() {
@@ -1905,6 +1604,7 @@ function attachTooltip(node, handler) {
   node.addEventListener("mousemove", handler);
   node.addEventListener("mouseleave", hideTooltip);
   node.addEventListener("blur", hideTooltip);
+  node.addEventListener("keydown", event => { if (event.key === "Escape") hideTooltip(); });
 }
 
 function ensureTooltip() {
