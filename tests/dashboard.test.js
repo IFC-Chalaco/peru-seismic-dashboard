@@ -182,3 +182,60 @@ test("historical depth falls back to numeric profundidad; filtered CSV preserves
   assert.equal(csv.columns.length, 17);
   assert.deepEqual(csv.data, [old, recent]);
 });
+
+test("overlay counts and depth shares include zero, exclude missing, and agree at bin edges", () => {
+  const app = dashboard();
+  const rows = [0, 30, 70, 150, 300, 10, ""].map((prof, i) => app.parseRow({
+    ...event, prof, magnitud: [5, 4, 5.1, "", 4.9, 4.1, 6][i],
+  }));
+  const summary = app.summarizeActivity(rows, "2026-12-20", "2026-12-22");
+  assert.deepEqual(Array.from(summary.depthCounts), [2, 1, 1, 1, 1]);
+  assert.equal(summary.depthTotal, 6);
+  assert.equal(summary.median, 50);
+  assert.equal(summary.aboveFive, 3);
+  assert.equal(summary.magnitudeTotal, 6);
+  assert.deepEqual(Array.from(summary.peaks, p => p.value), [null, 6, null]);
+  assert.equal(summary.peaks[1].event, summary.strongest[0]);
+  assert.equal(summary.hours.reduce((sum, h) => sum + h.value, 0), 7);
+  assert.equal(app.summarizeActivity([], "2026-12-21", "2026-12-21").median, null);
+});
+
+test("Lima hour is independent of Eastern daylight saving and dates stay in ET", () => {
+  const app = dashboard();
+  const summer = app.parseRow({ ...event, event_ts_utc: "2026-07-23T04:55:35Z",
+    event_ts_et: "2026-07-23T00:55:35-04:00", event_date_et: "2026-07-23", magnitud: 4.5 });
+  assert.equal(summer.peruHour, 23);
+  assert.equal(app.parseRow({ ...event, event_ts_utc: "2026-12-21T05:00:00Z" }).peruHour, 0);
+  const result = app.summarizeActivity([summer], "2026-07-23", "2026-08-30");
+  assert.equal(result.unit, "Week");
+  assert.equal(result.peaks[0].event, summer);
+  assert.equal(result.peaks.at(-1).end, "2026-08-30");
+  const monthly = app.summarizeActivity([summer], "2026-01-23", "2026-12-28");
+  assert.equal(monthly.peaks[6].value, 4.5);
+  assert.equal(monthly.peaks[0].start, "2026-01-23");
+  assert.equal(monthly.peaks.at(-1).end, "2026-12-28");
+  const yearly = app.summarizeActivity([summer], "1960-01-01", "2026-12-28");
+  assert.equal(yearly.peaks.length, 67);
+  assert.equal(yearly.peaks.at(-1).event, summer);
+});
+
+test("map uses source lat/lon, never swaps axes or locates missing points at zero", () => {
+  const app = dashboard();
+  const row = app.parseRow({ ...event, lat: "-9.76", lon: "-79.27", magnitud: 4.5 });
+  assert.equal(app.coordinateLabel(row), "-9.76°, -79.27°");
+  assert.match(app.buildPopupMarkup(row), /Lat, lon: -9.76°, -79.27°/);
+  const invalid = [[0, 0], [-79.27, -9.76], [-11, 77], ["", -77], [99, -77], [-12, 999]];
+  const rejected = invalid.map(([lat, lon]) => app.parseRow({ ...event, lat, lon }));
+  assert.ok(rejected.every(event => !app.validEpicenter(event)));
+  app.state.filteredRows = [...rejected, row];
+  const positions = [];
+  app.L = { circleMarker(position) {
+    positions.push(Array.from(position));
+    return { bindPopup() {}, addTo() {} };
+  } };
+  app.state.map = { invalidateSize() {}, closePopup() {}, setView() {} };
+  app.state.markerLayer = { clearLayers() {} };
+  app.renderMap();
+  assert.deepEqual(positions, [[-9.76, -79.27]]);
+  assert.match(app.ui["map-note"].textContent, /6 missing or outside/);
+});

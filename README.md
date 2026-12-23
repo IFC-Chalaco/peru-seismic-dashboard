@@ -82,6 +82,10 @@ The GitHub Pages site is published from the `/docs` folder.
 - Use `7D`, `30D`, `90D`, `YTD`, `All history` or inclusive ET dates to filter the activity chart, magnitude distribution, regional ranking, map, depth analysis, recent events and CSV download.
 - Daily counts include zero-event dates. The trailing mean uses seven calendar days for the chosen department, including days before the selected start. It is omitted until a full week of archive coverage is available.
 - The map shows up to 2,500 recent geocoded events on OpenStreetMap. **Fit events** restores the extent. Bars rank up to 12 regions by event count.
+- Select a peak bar, one of the five strongest events or a recent event's coordinates to inspect the reported latitude and longitude, including older records outside the map limit. The map excludes missing coordinates and points outside its regional coverage (30°S–5°N, 90°W–60°W) and reports the omitted count. Inferred region labels never reposition markers.
+- Peak magnitudes use daily bins up to 31 days, seven-day intervals from the start through 150 days, calendar months through 900 days and calendar years thereafter. Only selected dates contribute. Empty periods remain gaps; equal peaks use the most recent event. M5+ includes magnitudes ≥5.
+- The depth distribution and median include known nonnegative depths. Each boundary belongs to the deeper bin. Hourly counts convert each instant to America/Lima after the date and department filters.
+- During export, if multiple live codes have the same time, coordinates and magnitude, one confirmed by its annual record and another with a distinct published annual time and location, the latter uses its annual record. The original reports remain in the raw export. Preview limits are applied after reconciliation.
 - The scatterplot uses up to 1,800 events with known depth and magnitude, retaining the extremes. The heatmap uses **all** valid pairs; percentages are within each depth band, even when the layout switches axes on narrow screens.
 - Historical trends show 24 months through the department's latest event and yearly counts over its history. The last period may be incomplete.
 
@@ -246,7 +250,7 @@ The curated feed excludes:
 
 ### How to read feed freshness
 
-The dashboard checks for a published snapshot every minute while open. **Check now** rechecks GitHub Pages; it does not start an ingestion. All displayed times use Eastern Time.
+The dashboard checks for a published snapshot every minute while open. **Check now** rechecks GitHub Pages; it does not start an ingestion. Dates and times use Eastern Time unless explicitly marked as Peru time.
 
 - **Last IGP check** is the live query heartbeat (`last_run_utc`). A quiet day can still be current. **Latest earthquake** is the time of the newest event in the complete dataset, independent of filters.
 - **CSV generated** is when the snapshot was built. **Browser last verified** is the last successful snapshot check in this tab. Neither resets the age of the IGP check.
@@ -351,6 +355,8 @@ Secciones principales del sitio:
 - Filtros por fechas y departamento para la actividad diaria, magnitudes, regiones, mapa, profundidades, tabla de eventos recientes y descarga del CSV.
 - Promedio móvil de siete días completos, incluidos los días previos al rango y aquellos sin eventos. Use las flechas del teclado para consultar la serie.
 - Mapa de OpenStreetMap con hasta 2.500 epicentros recientes y clasificación de las 12 regiones con más eventos.
+- El mapa usa latitud y longitud de la fuente. Las regiones inferidas no cambian el epicentro. Seleccione un máximo, uno de los cinco sismos más fuertes o las coordenadas de un evento para ubicarlo.
+- Los filtros se aplican a la magnitud máxima por período, el conteo de sismos de magnitud ≥5, la distribución y mediana de profundidad y los eventos por hora local de Perú. Las fechas de selección siguen en hora del este.
 - Diagrama de dispersión de hasta 1.800 eventos, incluidos los extremos. El mapa de calor calcula porcentajes por banda de profundidad con todos los pares válidos.
 
 El panel carga el CSV y los metadatos desde GitHub Pages y aplica los filtros en el navegador.
