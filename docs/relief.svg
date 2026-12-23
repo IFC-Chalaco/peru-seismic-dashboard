@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1600 1050" fill="none" stroke="#86bfff" stroke-opacity=".22">
+  <defs>
+    <path id="ridge" d="M-180 630C120 470 140 156 320 295S540 780 760 500S1060 340 1170 215S1270 60 1480 120S1640 20 1810 -180"/>
+    <g id="lines">
+      <use xlink:href="#ridge"/><use xlink:href="#ridge" y="15"/><use xlink:href="#ridge" y="30"/>
+      <use xlink:href="#ridge" y="45"/><use xlink:href="#ridge" y="60"/><use xlink:href="#ridge" y="75"/>
+    </g>
+  </defs>
+  <use xlink:href="#lines" y="-180"/><use xlink:href="#lines" y="-90"/><use xlink:href="#lines"/>
+  <g transform="translate(1600 1210) rotate(180)">
+    <use xlink:href="#lines" y="-90"/><use xlink:href="#lines"/><use xlink:href="#lines" y="90"/>
+  </g>
+</svg>

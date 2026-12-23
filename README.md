@@ -77,40 +77,17 @@ The GitHub Pages site is published from the `/docs` folder.
 
 ### Purpose of the dashboard sections
 
-- Hero and status annotations
-  - Explain the project, display sync status, and show current published coverage
-- Summary cards
-  - Surface current-year and current-day KPI metrics in Eastern Time
-- Filter panel
-  - Controls date range and department, including quick ranges (`Last 7D`, `Last 30D`, `Last 90D`, `YTD`, `All history`)
-- Magnitude bands
-  - Groups earthquakes into human-readable severity buckets
-- Daily time series
-  - Shows event count by ET date
-- 7-day rolling average
-  - Smooths short-term volatility to highlight the recent trend
-- Monthly and yearly time series
-  - Show longer historical cadence and changes over time
-- Magnitude vs depth scatterplot
-  - Shows how stronger events distribute across depth
-- Depth-band pattern heatmap
-  - Shows the percentage mix of magnitude bands within each depth band to highlight structural clustering
-- Most affected departamentos bubble chart
-  - Shows the current concentration of events by region in a visually scan-friendly layout and respects the active filter window
-- Epicenter map
-  - Displays filtered event locations spatially
-- Recent events table
-  - Shows the latest filtered records in a quick operational view
+- The status strip separates the IGP check, CSV generation, latest earthquake and browser verification times (ET). See the freshness thresholds below.
+- The overview shows this year's event count, peak magnitude and mean depth with monthly trends, plus today's count and peak. These cards follow the department selection, independently of the date range.
+- Use `7D`, `30D`, `90D`, `YTD`, `All history` or inclusive ET dates to filter the activity chart, magnitude distribution, regional ranking, map, depth analysis, recent events and CSV download.
+- Daily counts include zero-event dates. The trailing mean uses seven calendar days for the chosen department, including days before the selected start. It is omitted until a full week of archive coverage is available.
+- The map shows up to 2,500 recent geocoded events on OpenStreetMap. **Fit events** restores the extent. Bars rank up to 12 regions by event count.
+- The scatterplot uses up to 1,800 events with known depth and magnitude, retaining the extremes. The heatmap uses **all** valid pairs; percentages are within each depth band, even when the layout switches axes on narrow screens.
+- Historical trends show 24 months through the department's latest event and yearly counts over its history. The last period may be incomplete.
 
 ### Interaction model
 
-The dashboard is fully client-side:
-
-- loads the curated CSV and metadata JSON directly from GitHub Pages
-- applies filters in-browser
-- redraws charts without server-side rendering
-- keeps the bubble chart, map, and recent-events table aligned with the active filter state
-- supports hover detail for time series, scatterplots, heatmap cells, bubbles, and map markers
+The dashboard loads curated data and metadata from GitHub Pages and renders in the browser. Inspect a time series with a pointer or focus it and use the arrow keys, Home and End. Select a map marker for event details.
 
 ---
 
@@ -231,8 +208,8 @@ These are the files consumed directly by the HTML dashboard:
 | lat | Latitude |
 | lon | Longitude |
 | magnitud | Earthquake magnitude |
-| prof | Depth in kilometers |
-| profundidad | Depth classification label |
+| prof | Depth in kilometers when reported |
+| profundidad | Depth classification on recent reports; numeric depth in km in historical records when prof is empty |
 | intensidad | Reported intensity description |
 | departamento | Department / region label |
 | referencia | Textual geographic reference |
@@ -369,26 +346,14 @@ Archivos principales:
 
 Secciones principales del sitio:
 
-- Hero y anotaciones de estado
-- KPIs del anio actual y del dia actual
-- Panel de filtros con rangos rapidos (`Last 7D`, `Last 30D`, `Last 90D`, `YTD`, `All history`) y selector de departamento
-- Bandas de magnitud
-- Serie diaria de ocurrencias
-- Promedio movil de 7 dias
-- Series mensuales y anuales
-- Scatterplot magnitud vs profundidad
-- Heatmap de patron por banda de profundidad
-- Bubble chart de departamentos mas afectados
-- Mapa de epicentros
-- Tabla de eventos recientes
+- Estado de la consulta al IGP, generación del CSV, último sismo y verificación del navegador en hora del este (ET).
+- Indicadores del año y del día, tendencias mensuales y anuales según el departamento, independientemente del rango de fechas.
+- Filtros por fechas y departamento para la actividad diaria, magnitudes, regiones, mapa, profundidades, tabla de eventos recientes y descarga del CSV.
+- Promedio móvil de siete días completos, incluidos los días previos al rango y aquellos sin eventos. Use las flechas del teclado para consultar la serie.
+- Mapa de OpenStreetMap con hasta 2.500 epicentros recientes y clasificación de las 12 regiones con más eventos.
+- Diagrama de dispersión de hasta 1.800 eventos, incluidos los extremos. El mapa de calor calcula porcentajes por banda de profundidad con todos los pares válidos.
 
-Modelo de interaccion:
-
-- el dashboard carga CSV y metadata directamente desde GitHub Pages
-- aplica filtros en el navegador
-- redibuja los graficos sin renderizado en servidor
-- mantiene alineados bubble chart, mapa y tabla con el filtro activo
-- incluye hover details en series de tiempo, scatterplots, celdas del heatmap, bubbles y mapa
+El panel carga el CSV y los metadatos desde GitHub Pages y aplica los filtros en el navegador.
 
 ---
 
