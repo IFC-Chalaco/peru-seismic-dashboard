@@ -1,11 +1,13 @@
 const fs = require('node:fs');
 
 const MINUTE = 60_000;
-const RECOVER = 20;
-const ALERT = 30;
+const WARNING = 10;
+const CRITICAL = 15;
 const COOLDOWN = 10;
 const LABEL = 'seismic-monitoring';
 const TITLE = '[Alert] IGP seismic feed heartbeat stale';
+const WARNING_TITLE = TITLE.replace('[Alert]', '[Warning]');
+const CRITICAL_TITLE = TITLE.replace('[Alert]', '[Critical]');
 const WORKFLOW = 'igp-seismic-refresh.yml';
 
 function readHeartbeat(now, readFile) {
@@ -33,35 +35,42 @@ async function recover(github, repo, now) {
   return 'Refresh requested';
 }
 
-async function manageAlert(github, repo, shouldAlert, fresh, body) {
+async function manageAlert(github, repo, severity, body) {
   const issues = github.rest.issues;
   const open = await github.paginate(issues.listForRepo, {
     ...repo, labels: LABEL, state: 'open', per_page: 100,
   });
-  const alert = open.find(issue => !issue.pull_request && issue.title === TITLE);
-  if (alert && fresh) {
+  const alert = open.find(issue => !issue.pull_request && [TITLE, WARNING_TITLE, CRITICAL_TITLE].includes(issue.title));
+  if (alert && !severity) {
     const target = { ...repo, issue_number: alert.number };
     await issues.createComment({ ...target, body: 'Heartbeat recovered.\n\n' + body });
     await issues.update({ ...target, state: 'closed' });
     return `Closed #${alert.number}`;
   }
-  if (alert) return `Already open (#${alert.number})`;
-  if (!shouldAlert) return 'None';
+  if (!severity) return 'None';
+  const title = severity === 'Critical' ? CRITICAL_TITLE : WARNING_TITLE;
+  if (alert) {
+    if (alert.title === title) return `Already open (#${alert.number})`;
+    const target = { ...repo, issue_number: alert.number };
+    await issues.update({ ...target, title, body });
+    await issues.createComment({ ...target, body: `**${severity}**\n\n${body}` });
+    return `${severity} (#${alert.number})`;
+  }
   try {
     await issues.getLabel({ ...repo, name: LABEL });
   } catch (error) {
     if (error.status !== 404) throw error;
     await issues.createLabel({ ...repo, name: LABEL, color: 'b60205' });
   }
-  const { data } = await issues.create({ ...repo, title: TITLE, body, labels: [LABEL] });
+  const { data } = await issues.create({ ...repo, title, body, labels: [LABEL] });
   return `Opened #${data.number}`;
 }
 
 module.exports = async function monitor({ github, context, core }, now = Date.now(), readFile = fs.readFileSync) {
   const repo = context.repo;
   const base = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions`;
-  // A successful refresh can close its alert, never trigger another refresh.
-  const closeOnly = context.eventName === 'workflow_run';
+  // Completion checks can alert but must never start a dispatch loop.
+  const completion = context.eventName === 'workflow_run';
   let heartbeat = 'Missing or invalid';
   let age = Infinity;
   try {
@@ -72,8 +81,9 @@ module.exports = async function monitor({ github, context, core }, now = Date.no
     core.setFailed(`Cannot verify heartbeat: ${error.message}`);
   }
 
-  let recovery = closeOnly ? 'Recovery check only' : 'Not needed';
-  if (!closeOnly && age >= RECOVER) {
+  const severity = age >= CRITICAL ? 'Critical' : age >= WARNING ? 'Warning' : null;
+  let recovery = completion ? 'Completion check only' : 'Not needed';
+  if (!completion && severity) {
     try {
       recovery = await recover(github, repo, now);
     } catch (error) {
@@ -81,19 +91,19 @@ module.exports = async function monitor({ github, context, core }, now = Date.no
       recovery = 'Failed (see watchdog log)';
       core.setFailed(`Recovery failed: ${error.message}`);
     }
-    core.warning(`Heartbeat: ${heartbeat}. ${recovery}`);
   }
+  if (severity) core.warning(`${severity}: ${heartbeat}. ${recovery}`);
 
   const body = [
     `- Last successful ingest: ${heartbeat}`,
     `- Checked: ${new Date(now).toISOString()}`,
-    `- Recovery at ${RECOVER} min, alert at ${ALERT} min, cooldown ${COOLDOWN} min`,
+    `- Status: ${severity || 'Current'} (warning at ${WARNING} min, critical at ${CRITICAL} min, cooldown ${COOLDOWN} min)`,
     `- Recovery: ${recovery}`,
     `- [Refresh IGP Seismic Feed](${base}/workflows/${WORKFLOW}) · [Watchdog run](${base}/runs/${context.runId})`,
   ].join('\n');
   let issue = 'Failed (see watchdog log)';
   try {
-    issue = await manageAlert(github, repo, !closeOnly && age >= ALERT, age < ALERT, body);
+    issue = await manageAlert(github, repo, severity, body);
   } finally {
     await core.summary.addHeading('IGP feed heartbeat').addRaw(`${body}\n- Alert: ${issue}\n`).write();
   }

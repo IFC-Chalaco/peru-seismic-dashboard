@@ -84,8 +84,8 @@ button:disabled { opacity: .65; cursor: progress; }
 #feed-status { display: flex; align-items: center; gap: 9px; color: var(--muted); }
 #feed-status::before { content: ""; width: 8px; height: 8px; background: currentColor; border-radius: 50%; box-shadow: 0 0 12px currentColor; }
 #feed-status[data-status=Current] { color: var(--mint); }
-#feed-status:is([data-status=Delayed],[data-status=Partial]) { color: var(--gold); }
-#feed-status:is([data-status=Stale],[data-status=Critical],[data-status="Check failed"]), #error-banner { color: #ff989e; }
+#feed-status:is([data-status=Warning],[data-status=Partial]) { color: var(--gold); }
+#feed-status:is([data-status=Critical],[data-status="Check failed"]), #error-banner { color: #ff989e; }
 #feed-age, .note, footer, .muted-text, .section-head span, .metric p { color: var(--muted); font-size: 13px; }
 #feed-warning { flex-basis: 100%; color: #ffce9b; font-size: 14px; }
 .feed-times { flex: 1 1 auto; display: grid; grid-template-columns: repeat(4, 1fr); }

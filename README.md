@@ -256,14 +256,14 @@ The dashboard checks for a published snapshot every minute while open. **Check n
 
 - **Last IGP check** is the live query heartbeat (`last_run_utc`). A quiet day can still be current. **Latest earthquake** is the time of the newest event in the complete dataset, independent of filters.
 - **CSV generated** is when the snapshot was built. **Browser last verified** is the last successful snapshot check in this tab. Neither resets the age of the IGP check.
-- **Current** is under 30 minutes, **Delayed** starts at 30, **Stale** at 60, and **Critical** at 120. Missing or invalid live timestamps show **Unknown**. A failed check keeps the last good snapshot visible with a warning. An unverified zero today is not presented as proof of no earthquakes.
+- **Current** is under 10 minutes for healthy sources, **Warning** starts at 10 minutes and **Critical** at 15. Missing or invalid live timestamps show **Unknown**. A failed check keeps the last good snapshot visible with a warning. An unverified zero today is not presented as proof of no earthquakes.
 
 The 17-column curated CSV is unchanged. The dashboard's filtered download uses the same column order; magnitude bands and ratings remain display-only. The heartbeat, source status and CSV SHA-256 live in `docs/data/dashboard_meta.json`. If the files disagree during deployment, the next check retries automatically.
 
 ### Recovery and troubleshooting
 
 1. The [refresh](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-refresh.yml) requests a run every five minutes, offset from the hour. Both timers and automated recovery skip a validated snapshot under three minutes old. Ingestion gets up to three isolated attempts, each capped at three minutes. A source error, over 10% row loss, or an invalid heartbeat, schema or checksum blocks publication. Review the summary for the previous gap, attempts, row count and push outcome. Trigger **Run workflow** on `main` with **Automatic timer** unchecked to force a rebuild.
-2. The [monitor](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-stale-alert.yml) requests a check every ten minutes. At 20 minutes it requests recovery unless a refresh is active or was started in the past ten minutes. At 30 minutes it opens one issue. Missing or invalid state alerts immediately. A successful refresh also runs a close-only check.
+2. The [monitor](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-stale-alert.yml) requests a check every five minutes and after refresh completions. At 10 minutes it opens a warning issue; at 15 it escalates that issue to critical with a comment. Missing or invalid state is critical immediately on detection. A heartbeat under 10 minutes closes the issue. Scheduled and manual checks also request recovery from 10 minutes unless a refresh is active or started in the past ten minutes. Completion checks never dispatch. Alerts fire on observation, not at exact wall-clock deadlines.
 3. [GitHub can delay or drop scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), including the monitor itself. The [independent Apps Script scheduler](automation/README.md) was activated on December 23, 2026. Check its execution log before reinstalling. Five minutes is the request interval, not a publication guarantee. Compare successive heartbeat timestamps to measure actual refreshes.
 
 Run the offline tests with Python 3.12 and Node 22: `python -m unittest discover -s tests -v` and `node --test tests/*.test.js`.
@@ -385,9 +385,9 @@ El sistema:
 - Archivos web en `docs/data/`
 - Metadata de estado y cobertura
 
-El panel **Feed freshness** muestra el tiempo desde la última consulta exitosa a IGP, no desde el último sismo. A los 30, 60 y 120 minutos indica retraso, datos desactualizados y retraso crítico, respectivamente. **Check now** solo verifica la publicación. El archivo CSV conserva sus 17 columnas.
+El panel **Feed freshness** muestra el tiempo desde la última consulta exitosa a IGP, no desde el último sismo. A los 10 minutos muestra una advertencia y a los 15 una alerta crítica. **Check now** solo verifica la publicación. El archivo CSV conserva sus 17 columnas.
 
-El monitor intenta recuperar el flujo a partir de los 20 minutos y abre una alerta a los 30. El [temporizador independiente de Apps Script](automation/README.md) solicita una actualización cada cinco minutos sin acceso a la hoja de cálculo. Ambas tareas automáticas evitan repetir una publicación válida de menos de tres minutos. Los tiempos reales pueden variar.
+El monitor solicita una revisión cada cinco minutos. A los 10 minutos abre una advertencia e intenta recuperar el flujo; a los 15 eleva la misma incidencia a crítica. El [temporizador independiente de Apps Script](automation/README.md) solicita una actualización cada cinco minutos sin acceso a la hoja de cálculo. Ambas tareas automáticas evitan repetir una publicación válida de menos de tres minutos. Los tiempos reales pueden variar.
 
 ---
 

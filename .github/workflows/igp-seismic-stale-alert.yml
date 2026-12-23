@@ -2,7 +2,7 @@ name: IGP Seismic Feed Stale Alert
 
 on:
   schedule:
-    - cron: "9-59/10 * * * *"
+    - cron: "4-59/5 * * * *"
   workflow_dispatch:
   workflow_run:
     workflows: ["Refresh IGP Seismic Feed"]
@@ -19,8 +19,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_repository.full_name == github.repository))
+       github.event.workflow_run.head_repository.full_name == github.repository)
     concurrency:
       group: igp-seismic-stale-alert-main
       cancel-in-progress: false

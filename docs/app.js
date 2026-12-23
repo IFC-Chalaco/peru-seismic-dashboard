@@ -1745,12 +1745,11 @@ function feedStatus(meta, failed, now = Date.now()) {
   const valid = heartbeat <= now && heartbeat <= parseUtc(meta?.generated_at_utc);
   const minutes = valid ? Math.floor((now - heartbeat) / 60000) : null;
   let status;
-  if (failed) status = "Check failed";
+  if (valid && meta.csv_sha256 && minutes >= 15) status = "Critical";
+  else if (valid && meta.csv_sha256 && minutes >= 10) status = "Warning";
+  else if (failed) status = "Check failed";
   else if (!meta) status = "Checking";
   else if (!valid || !meta.csv_sha256) status = "Unknown";
-  else if (minutes >= 120) status = "Critical";
-  else if (minutes >= 60) status = "Stale";
-  else if (minutes >= 30) status = "Delayed";
   else if (!Array.isArray(meta.degraded_sources) || meta.degraded_sources.length) status = "Partial";
   else status = "Current";
   return { status, minutes };
