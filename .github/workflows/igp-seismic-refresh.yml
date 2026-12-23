@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "2-59/5 * * * *"
   workflow_dispatch:
+    inputs:
+      timer:
+        description: "Automatic timer: skip a validated heartbeat under 3 minutes old"
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [main]
     paths:
@@ -41,7 +47,7 @@ jobs:
 
       - name: Ingest and validate
         id: ingest
-        if: github.event_name != 'schedule' || steps.previous.outputs.recent != 'true'
+        if: (github.event_name != 'schedule' && inputs.timer != true) || steps.previous.outputs.recent != 'true'
         env:
           IGP_HISTORICAL_SOURCE_URL: ${{ vars.IGP_HISTORICAL_SOURCE_URL }}
           IGP_HISTORICAL_REFRESH_HOURS: ${{ vars.IGP_HISTORICAL_REFRESH_HOURS }}
@@ -117,6 +123,7 @@ jobs:
         if: always()
         env:
           GAP: ${{ steps.previous.outputs.previous_minutes || 'unknown' }}
+          TIMER: ${{ inputs.timer && 'external' || github.event_name }}
           INGEST: ${{ steps.ingest.outcome }}
           ATTEMPTS: ${{ steps.ingest.outputs.attempt || '0' }}
           HEARTBEAT: ${{ steps.ingest.outputs.heartbeat || 'none' }}
@@ -125,8 +132,11 @@ jobs:
           PUSHES: ${{ steps.publish.outputs.attempt || '0' }}
         run: |
           {
-            echo "## IGP refresh ($GITHUB_EVENT_NAME)"
+            echo "## IGP refresh ($TIMER)"
             echo "- Previous heartbeat age at start (minutes): $GAP"
+            if [ "$INGEST" = skipped ] && [ "${{ steps.previous.outputs.recent }}" = true ]; then
+              echo "- Reused a validated snapshot under three minutes old."
+            fi
             echo "- Ingestion and validation: $INGEST ($ATTEMPTS attempts)"
             echo "- Validated heartbeat (UTC): $HEARTBEAT"
             echo "- Curated rows: $ROWS"

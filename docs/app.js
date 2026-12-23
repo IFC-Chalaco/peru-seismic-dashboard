@@ -1,5 +1,8 @@
 const DATA_URL = "./data/earthquakes_live_curated.csv";
 const META_URL = "./data/dashboard_meta.json";
+// A five-minute cadence can outpace Pages builds. Only the production site
+// should consult main directly; keep forks and local previews self-contained.
+const REPO_DATA = "https://raw.githubusercontent.com/IFC-Chalaco/peru-seismic-dashboard/main/docs/data/";
 const CURATED_HEADER = "objectid,code,event_ts_et,event_date_et,event_time_et,event_ts_utc,lat,lon,magnitud,prof,profundidad,intensidad,departamento,referencia,ultimo,reporte,ingested_at_utc";
 const PERU_VIEW = {
   center: [-9.19, -75.02],
@@ -242,17 +245,44 @@ async function checkForLiveUpdates() {
   }
 }
 
-async function fetchPublished(url) {
+async function fetchPublished(url, timeout = 30000) {
   const response = await fetch(`${url}?v=${Date.now()}`, {
     cache: "no-store",
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(timeout),
   });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   return response;
 }
 
 async function loadSnapshot() {
-  const meta = await (await fetchPublished(META_URL)).json();
+  if (!globalThis.location?.href?.startsWith("https://ifc-chalaco.github.io/peru-seismic-dashboard/")) {
+    return readSnapshot(await (await fetchPublished(META_URL)).json(), DATA_URL);
+  }
+
+  // Compare the small manifests first. Never combine a CSV from one origin
+  // with the other's metadata, and never roll a verified tab backwards.
+  const candidates = await Promise.allSettled([META_URL, REPO_DATA + "dashboard_meta.json"].map(
+    async url => {
+      const meta = await (await fetchPublished(url, 8000)).json();
+      if (!meta?.csv_sha256 || !(parseUtc(meta.last_run_utc) <= parseUtc(meta.generated_at_utc))) {
+        throw new Error("Missing checksum or invalid heartbeat.");
+      }
+      return { url, meta, generated: parseUtc(meta.generated_at_utc) };
+    }
+  ));
+  const snapshots = candidates.filter(c => c.status === "fulfilled")
+    .map(c => c.value).sort((a, b) => b.generated - a.generated);
+  for (const { url, meta } of snapshots) {
+    try {
+      return await readSnapshot(meta, url === META_URL ? DATA_URL : REPO_DATA + "earthquakes_live_curated.csv");
+    } catch (error) {
+      console.warn("Snapshot rejected", url, error);
+    }
+  }
+  throw new Error("No verified dashboard snapshot available.");
+}
+
+async function readSnapshot(meta, dataUrl) {
   const generated = parseUtc(meta.generated_at_utc);
   if (!Number.isFinite(generated) || generated > Date.now() + 60000 ||
       generated < parseUtc(state.meta?.generated_at_utc) ||
@@ -271,7 +301,7 @@ async function loadSnapshot() {
     : meta.csv_sha256 === state.meta?.csv_sha256;
   let rows = state.allRows;
   if (!unchanged) {
-    const bytes = await (await fetchPublished(DATA_URL)).arrayBuffer();
+    const bytes = await (await fetchPublished(dataUrl)).arrayBuffer();
     if (!legacy) {
       const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
       const hex = Array.from(hash, value => value.toString(16).padStart(2, "0")).join("");

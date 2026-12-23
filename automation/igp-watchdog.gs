@@ -1,83 +1,97 @@
-// Optional standalone Apps Script. See automation/README.md before enabling.
+// Standalone Apps Script. See automation/README.md; do not put tokens in this file.
+const IGP_ACTIONS = 'https://api.github.com/repos/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/';
+const IGP_REFRESH = 'igp-seismic-refresh.yml';
+const IGP_MINUTE = 60000;
+
+function installIgpScheduler() {
+  // Run a guarded check before changing an existing trigger.
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const token = igpToken_(props);
+    const previous = ScriptApp.getProjectTriggers().filter(trigger =>
+      trigger.getHandlerFunction() === 'checkIgpHeartbeat' &&
+      trigger.getEventType() === ScriptApp.EventType.CLOCK);
+    tickIgp_(props, token);
+    // Create first: a quota failure shouldn't delete a functioning timer.
+    ScriptApp.newTrigger('checkIgpHeartbeat').timeBased().everyMinutes(5).create();
+    previous.forEach(trigger => ScriptApp.deleteTrigger(trigger));
+    console.log('Installed one five-minute IGP timer for this account.');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function igpToken_(props) {
+  const token = (props.getProperty('IGP_GITHUB_TOKEN') || '').trim();
+  if (!token) throw new Error('Set IGP_GITHUB_TOKEN in Script Properties.');
+  return token;
+}
+
 function checkIgpHeartbeat() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) {
     console.log('Another heartbeat check is running.');
     return;
   }
-
   try {
     const props = PropertiesService.getScriptProperties();
-    const token = (props.getProperty('IGP_GITHUB_TOKEN') || '').trim();
-    if (!token) throw new Error('Set IGP_GITHUB_TOKEN in Script Properties.');
-
-    const repo = 'IFC-Chalaco/peru-seismic-dashboard';
-    const now = Date.now();
-    const response = UrlFetchApp.fetch(
-      `https://raw.githubusercontent.com/${repo}/main/seismic_bi_stream/data/state.json?t=${now}`,
-      { timeoutSeconds: 20, muteHttpExceptions: true }
-    );
-    const status = response.getResponseCode();
-    if (status !== 200 && status !== 404) {
-      throw new Error(`Cannot read GitHub heartbeat (HTTP ${status}).`);
-    }
-
-    const heartbeat = status === 200 ? parseIgpHeartbeat_(response.getContentText()) : NaN;
-    const age = now - heartbeat;
-    if (age >= 0 && age < 20 * 60000) {
-      console.log(`Heartbeat age: ${Math.floor(age / 60000)} minutes.`);
-      return;
-    }
-    console.warn(age >= 0 ? `Heartbeat age: ${Math.floor(age / 60000)} minutes.`
-      : 'Heartbeat missing, invalid or in the future.');
-
-    // Tolerate minor timing drift on a 10-minute trigger.
-    const elapsed = now - Number(props.getProperty('IGP_LAST_DISPATCH_MS'));
-    if (elapsed >= 0 && elapsed < 9 * 60000) {
-      console.log('A recent dispatch is still in cooldown.');
-      return;
-    }
-
-    // GitHub rechecks main and owns all decisions about refreshes and issues.
-    const dispatch = UrlFetchApp.fetch(
-      `https://api.github.com/repos/${repo}/actions/workflows/igp-seismic-stale-alert.yml/dispatches`,
-      {
-        method: 'post',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2026-03-10',
-        },
-        contentType: 'application/json',
-        payload: JSON.stringify({ ref: 'main' }),
-        followRedirects: false,
-        timeoutSeconds: 20,
-        muteHttpExceptions: true,
-      }
-    );
-    const code = dispatch.getResponseCode();
-    if (code !== 200 && code !== 204) {
-      throw new Error(`GitHub refused the heartbeat check (HTTP ${code}).`);
-    }
-    props.setProperty('IGP_LAST_DISPATCH_MS', String(Date.now()));
-    console.log('GitHub accepted the heartbeat check.');
+    tickIgp_(props, igpToken_(props));
   } finally {
     lock.releaseLock();
   }
 }
 
-function parseIgpHeartbeat_(text) {
-  let state;
-  try {
-    state = JSON.parse(text);
-  } catch {
-    return NaN;
+function tickIgp_(props, token) {
+  const elapsed = Date.now() - Number(props.getProperty('IGP_LAST_DISPATCH_MS'));
+  if (elapsed >= 0 && elapsed < 3 * IGP_MINUTE) {
+    console.log('Skipped: recent dispatch.');
+    return;
   }
-  const raw = state && state.last_run_utc;
-  if (typeof raw !== 'string') return NaN;
-  const ms = Date.parse(raw);
-  // Match the ingestor's UTC format and reject normalized invalid dates.
-  const canonical = raw.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z');
-  if (!Number.isFinite(ms) || new Date(ms).toISOString() !== canonical) return NaN;
-  return ms;
+  const response = igpRequest_(IGP_REFRESH + '/runs?branch=main&per_page=10', token);
+  const runs = JSON.parse(response.getContentText()).workflow_runs;
+  if (!Array.isArray(runs)) throw new Error('Unexpected GitHub workflow run list.');
+  const active = runs.find(run => run.status !== 'completed');
+  if (active) {
+    console.log('Skipped: refresh ' + active.id + ' is ' + active.status);
+    return;
+  }
+
+  // GitHub serializes with its own cron, checks out main, and validates the heartbeat,
+  // schema and mirrors there. Do not let a cached public state.json suppress recovery.
+  const accepted = igpRequest_(IGP_REFRESH + '/dispatches', token,
+    { ref: 'main', inputs: { timer: 'true' } });
+  props.setProperty('IGP_LAST_DISPATCH_MS', String(Date.now()));
+  const run = JSON.parse(accepted.getContentText() || '{}');
+  console.log('GitHub accepted IGP timer. Run: ' + (run.workflow_run_id || 'see Actions'));
+}
+
+function igpRequest_(path, token, payload) {
+  const options = {
+    headers: {
+      Authorization: 'Bearer ' + token,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2026-03-10',
+    },
+    followRedirects: false,
+    timeoutSeconds: 20,
+    muteHttpExceptions: true,
+  };
+  if (payload) {
+    options.method = 'post';
+    options.contentType = 'application/json';
+    options.payload = JSON.stringify(payload);
+  }
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const response = UrlFetchApp.fetch(IGP_ACTIONS + path, options);
+    const status = response.getResponseCode();
+    if (status === 200 || (payload && status === 204)) return response;
+    // A POST may have succeeded even when its response was lost. Never replay it.
+    if (!payload && status >= 500 && attempt === 1) {
+      Utilities.sleep(1000);
+      continue;
+    }
+    throw new Error('GitHub ' + path + ' returned HTTP ' + status + '. Check Actions and token access.');
+  }
 }

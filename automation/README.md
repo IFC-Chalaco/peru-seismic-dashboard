@@ -1,15 +1,21 @@
-# Optional independent IGP heartbeat check
+# Independent five-minute IGP scheduler
 
-Use this if both GitHub schedules run late. A standalone Google Apps Script checks the public heartbeat on `main` every 10 minutes. When the last successful ingestion is at least 20 minutes old, missing or invalid, the script requests the GitHub stale-alert workflow. That workflow rechecks the repository and decides whether to refresh or alert. The script never reads or writes your spreadsheet. Both services can experience delays.
+A private standalone Google Apps Script requests the [refresh workflow](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-refresh.yml) on `main` every five minutes. Google's clock is independent of GitHub cron; ingestion and publication still rely on GitHub Actions and IGP. This is a target, not a guarantee of delivery within five minutes. GitHub cron and the separate stale-alert monitor stay enabled as backups.
 
-## Setup
+## Install or upgrade once
 
-1. Wait until the updated `igp-seismic-stale-alert.yml` is on `main`. Create a **private standalone project** at [Apps Script](https://script.google.com/home) and paste [igp-watchdog.gs](igp-watchdog.gs) into its editor. Keep your Sheets refresher separate.
-2. Create an expiring [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new) restricted to `IFC-Chalaco/peru-seismic-dashboard` with **Actions → Read and write**. Only the default Metadata read permission is otherwise needed. This grants access to other Actions operations in the repository too.
-3. Store the token in **Project Settings → Script Properties** as `IGP_GITHUB_TOKEN`. Keep it out of code and logs. Anyone who can edit the script could access it. Rotate before expiration.
-4. Save and run `checkIgpHeartbeat` once. Authorize the external request, then check **Executions**. A healthy feed needs no GitHub dispatch, so the token is only exercised when recovery is needed.
-5. Add one trigger for `checkIgpHeartbeat` under **Triggers → Add Trigger → Time-driven → Minutes timer → Every 10 minutes**.
+1. Confirm the workflow on `main` exposes the **Automatic timer** checkbox under **Run workflow**. Until then GitHub may reject the new input (HTTP 422).
+2. Use the existing **private standalone** watchdog project or create one at [Apps Script](https://script.google.com/home). Replace the watchdog code with [igp-watchdog.gs](igp-watchdog.gs) and save. Do not add it to the spreadsheet refresher. No advanced services or Sheets access are needed.
+3. In **Project Settings → Script Properties**, set `IGP_GITHUB_TOKEN` to an expiring [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new) for **only IFC-Chalaco/peru-seismic-dashboard**, with **Actions → Read and write** and default Metadata read. This also permits other Actions operations on this repo. Never put tokens in source, logs or chat. Anyone with script edit access could read this property. Rotate before expiration.
+4. Select **installIgpScheduler**, run it once and authorize the script. This checks for an active run, requests a guarded refresh when eligible, and installs one five-minute clock trigger. It replaces only this user's older `checkIgpHeartbeat` clock triggers in the same project. Use one account and project; do not add a second trigger manually. An active run or cooldown can defer the first dispatch to the next tick.
 
-The script skips overlapping runs and waits nine minutes after an accepted dispatch before requesting another. Check **Executions** for network or authorization failures and [GitHub Actions](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-stale-alert.yml) for the result of each request. To stop, delete this trigger, revoke the token and remove the script property.
+## Verify operation
 
-References: [GitHub workflow dispatch](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event), [Apps Script properties](https://developers.google.com/apps-script/guides/properties) and [time-driven triggers](https://developers.google.com/apps-script/guides/triggers/installable#time-driven_triggers).
+- In **Triggers**, verify one time-driven `checkIgpHeartbeat`. In **Executions**, find at least two automatic invocations about five minutes apart. Logs include the accepted GitHub run ID when available, or the reason a tick was skipped.
+- Follow the [workflow runs](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-refresh.yml) on `main`. Compare successive **Validated heartbeat (UTC)** times and **Publication** results. A successful skip is not a new ingest. Compare [repository metadata](https://raw.githubusercontent.com/IFC-Chalaco/peru-seismic-dashboard/main/docs/data/dashboard_meta.json) → `last_run_utc` with **Last IGP check** on the [live dashboard](https://ifc-chalaco.github.io/peru-seismic-dashboard/) (Eastern time). Earthquakes themselves may be hours apart.
+- The script skips concurrent checks, active or queued refreshes, and dispatches accepted within three minutes. It retries a server error on the read once, but never blindly retries an ambiguous POST. The next tick checks Actions again. A failed request is visible in Executions and does not set a cooldown. Check token expiry, repository access, rate limits and workflow inputs for HTTP errors.
+- The workflow serializes all triggers. Both timers and automatic recovery recheck the latest validated snapshot; only a heartbeat **under three minutes** old can suppress ingestion. Manual dispatch with the checkbox clear still forces a rebuild. A 20-minute gap remains eligible for recovery; the GitHub monitor opens an issue at 30 minutes.
+
+To stop the independent timer, delete its trigger, revoke its dedicated token and remove the property. This does not change GitHub cron or the spreadsheet refresher.
+
+References: [Apps Script clock triggers](https://developers.google.com/apps-script/reference/script/clock-trigger-builder#everyMinutes(Integer)), [script properties](https://developers.google.com/apps-script/guides/properties), [GitHub workflow dispatch](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).

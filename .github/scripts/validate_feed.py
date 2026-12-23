@@ -13,6 +13,8 @@ STATE = Path("seismic_bi_stream/data/state.json")
 META = Path("docs/data/dashboard_meta.json")
 SITE_CSV = Path("docs/data/earthquakes_live_curated.csv")
 EXPORT = Path("seismic_bi_stream/exports/earthquakes_live_curated.csv")
+# Suppress overlapping timers but allow for runner startup and ingestion within a 5m tick.
+REUSE_SECONDS = 3 * 60
 HEADER = (
     "objectid,code,event_ts_et,event_date_et,event_time_et,event_ts_utc,lat,lon,"
     "magnitud,prof,profundidad,intensidad,departamento,referencia,ultimo,reporte,ingested_at_utc"
@@ -69,8 +71,8 @@ def validate(root, now, *, started, previous_count=0):
 def recently_published(root, now):
     # Inconsistent, legacy, missing or future-dated data must never suppress recovery.
     try:
-        stamp, _ = validate(root, now, started=now - 7 * 60)
-        return now - timestamp(stamp) < 7 * 60
+        stamp, _ = validate(root, now, started=now - REUSE_SECONDS)
+        return now - timestamp(stamp) < REUSE_SECONDS
     except (OSError, KeyError, TypeError, ValueError, csv.Error):
         return False
 

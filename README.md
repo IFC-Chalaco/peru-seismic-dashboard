@@ -250,7 +250,7 @@ The curated feed excludes:
 
 ### How to read feed freshness
 
-The dashboard checks for a published snapshot every minute while open. **Check now** rechecks GitHub Pages; it does not start an ingestion. Dates and times use Eastern Time unless explicitly marked as Peru time.
+The dashboard checks for a published snapshot every minute while open. **Check now** rechecks the publication; it does not start an ingestion. The production site compares Pages with the public data on `main` and uses the newest verified snapshot, even if a [Pages build is delayed](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits). Forks and local previews use only their own data. Dates and times use Eastern Time unless explicitly marked as Peru time.
 
 - **Last IGP check** is the live query heartbeat (`last_run_utc`). A quiet day can still be current. **Latest earthquake** is the time of the newest event in the complete dataset, independent of filters.
 - **CSV generated** is when the snapshot was built. **Browser last verified** is the last successful snapshot check in this tab. Neither resets the age of the IGP check.
@@ -260,9 +260,9 @@ The 17-column curated CSV is unchanged. The dashboard's filtered download uses t
 
 ### Recovery and troubleshooting
 
-1. The [refresh](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-refresh.yml) requests a run every five minutes, offset from the hour. Scheduled runs skip a validated snapshot under seven minutes old. Ingestion gets up to three isolated attempts, each capped at three minutes. A source error, over 10% row loss, or an invalid heartbeat, schema or checksum blocks publication. Review the summary for the previous gap, attempts, row count and push outcome. Trigger **Run workflow** on `main` to force a rebuild.
+1. The [refresh](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-refresh.yml) requests a run every five minutes, offset from the hour. Both timers and automated recovery skip a validated snapshot under three minutes old. Ingestion gets up to three isolated attempts, each capped at three minutes. A source error, over 10% row loss, or an invalid heartbeat, schema or checksum blocks publication. Review the summary for the previous gap, attempts, row count and push outcome. Trigger **Run workflow** on `main` with **Automatic timer** unchecked to force a rebuild.
 2. The [monitor](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-stale-alert.yml) requests a check every ten minutes. At 20 minutes it requests recovery unless a refresh is active or was started in the past ten minutes. At 30 minutes it opens one issue. Missing or invalid state alerts immediately. A successful refresh also runs a close-only check.
-3. [GitHub can delay or drop scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), including the monitor itself. For independent timing, enable the [optional standalone Apps Script watchdog](automation/README.md) after merging. No spreadsheet access is needed. If the repository heartbeat is newer than **Last IGP check**, inspect the Pages deployment and compare the two metadata files on `main` and the website.
+3. [GitHub can delay or drop scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), including the monitor itself. Install the [independent five-minute Apps Script scheduler](automation/README.md) after merging. It requests ingestion directly without spreadsheet access. No timer guarantees exact publication times. Verify the actual cadence with successive heartbeat timestamps.
 
 Run the offline tests with Python 3.12 and Node 22: `python -m unittest discover -s tests -v` and `node --test tests/*.test.js`.
 
@@ -385,7 +385,7 @@ El sistema:
 
 El panel **Feed freshness** muestra el tiempo desde la última consulta exitosa a IGP, no desde el último sismo. A los 30, 60 y 120 minutos indica retraso, datos desactualizados y retraso crítico, respectivamente. **Check now** solo verifica la publicación. El archivo CSV conserva sus 17 columnas.
 
-El monitor intenta recuperar el flujo a partir de los 20 minutos y abre una alerta a los 30. Si GitHub retrasa ambas tareas, se puede configurar el [monitor externo opcional](automation/README.md) sin acceso a la hoja de cálculo.
+El monitor intenta recuperar el flujo a partir de los 20 minutos y abre una alerta a los 30. El [temporizador independiente de Apps Script](automation/README.md) solicita una actualización cada cinco minutos sin acceso a la hoja de cálculo. Ambas tareas automáticas evitan repetir una publicación válida de menos de tres minutos. Los tiempos reales pueden variar.
 
 ---
 
