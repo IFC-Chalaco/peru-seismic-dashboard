@@ -23,7 +23,7 @@ The pipeline combines:
 
 into one curated dataset spanning historical and current seismic activity.
 
-All ingestion, transformation, export, monitoring, and website refresh steps run in GitHub Actions. No local machine is required for production refreshes.
+Google Apps Script requests a refresh every five minutes. GitHub Actions ingests, validates and publishes the feed, with GitHub cron as a backup. No local machine or open spreadsheet is required. See the [rollout record](CHANGELOG.md) and [scheduler maintenance guide](automation/README.md).
 
 ---
 
@@ -91,7 +91,7 @@ The GitHub Pages site is published from the `/docs` folder.
 
 ### Interaction model
 
-The dashboard loads curated data and metadata from GitHub Pages and renders in the browser. Inspect a time series with a pointer or focus it and use the arrow keys, Home and End. Select a map marker for event details.
+The production dashboard uses the newest verified snapshot from GitHub Pages or the repository. Inspect a time series with a pointer or focus it and use the arrow keys, Home and End. Select a map marker for event details.
 
 ---
 
@@ -122,12 +122,14 @@ The dashboard loads curated data and metadata from GitHub Pages and renders in t
 ### Web delivery flow
 
 ```text
-GitHub Actions
-   -> run ingestion pipeline
-   -> regenerate exports
-   -> mirror curated website data into /docs/data
-   -> push to main
-   -> GitHub Pages serves static HTML/CSS/JS + refreshed data files
+Apps Script timer or GitHub cron -> GitHub Actions
+   -> check the latest validated heartbeat on main
+   -> ingest, regenerate and validate exports when due
+   -> publish exports and docs/data to main
+   -> GitHub Pages deploys the dashboard and its copy of the data
+
+Open dashboard -> compare Pages and main metadata every minute
+   -> verify the newest available snapshot or retain the last good one
 ```
 
 ---
@@ -262,7 +264,7 @@ The 17-column curated CSV is unchanged. The dashboard's filtered download uses t
 
 1. The [refresh](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-refresh.yml) requests a run every five minutes, offset from the hour. Both timers and automated recovery skip a validated snapshot under three minutes old. Ingestion gets up to three isolated attempts, each capped at three minutes. A source error, over 10% row loss, or an invalid heartbeat, schema or checksum blocks publication. Review the summary for the previous gap, attempts, row count and push outcome. Trigger **Run workflow** on `main` with **Automatic timer** unchecked to force a rebuild.
 2. The [monitor](https://github.com/IFC-Chalaco/peru-seismic-dashboard/actions/workflows/igp-seismic-stale-alert.yml) requests a check every ten minutes. At 20 minutes it requests recovery unless a refresh is active or was started in the past ten minutes. At 30 minutes it opens one issue. Missing or invalid state alerts immediately. A successful refresh also runs a close-only check.
-3. [GitHub can delay or drop scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), including the monitor itself. Install the [independent five-minute Apps Script scheduler](automation/README.md) after merging. It requests ingestion directly without spreadsheet access. No timer guarantees exact publication times. Verify the actual cadence with successive heartbeat timestamps.
+3. [GitHub can delay or drop scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), including the monitor itself. The [independent Apps Script scheduler](automation/README.md) was activated on December 23, 2026. Check its execution log before reinstalling. Five minutes is the request interval, not a publication guarantee. Compare successive heartbeat timestamps to measure actual refreshes.
 
 Run the offline tests with Python 3.12 and Node 22: `python -m unittest discover -s tests -v` and `node --test tests/*.test.js`.
 
@@ -309,7 +311,7 @@ Integra:
 - 🗂 Feed anual de reportes de `ultimosismo.igp.gob.pe` (`2020-anio actual`)
 - ⚡ Feed en vivo ArcGIS REST para los eventos mas recientes
 
-Todo el proceso de ingesta, transformacion, exportacion, monitoreo y actualizacion del sitio corre automaticamente en GitHub Actions.
+Google Apps Script solicita una actualización cada cinco minutos. GitHub Actions procesa, valida y publica los datos. La programación de GitHub sirve de respaldo. No hace falta mantener encendida una computadora ni abrir la hoja de cálculo. Consulte el [registro de cambios](CHANGELOG.md) y la [guía de mantenimiento](automation/README.md).
 
 ---
 
@@ -359,7 +361,7 @@ Secciones principales del sitio:
 - Los filtros se aplican a la magnitud máxima por período, el conteo de sismos de magnitud ≥5, la distribución y mediana de profundidad y los eventos por hora local de Perú. Las fechas de selección siguen en hora del este.
 - Diagrama de dispersión de hasta 1.800 eventos, incluidos los extremos. El mapa de calor calcula porcentajes por banda de profundidad con todos los pares válidos.
 
-El panel carga el CSV y los metadatos desde GitHub Pages y aplica los filtros en el navegador.
+Cada minuto, el panel en producción compara los metadatos de GitHub Pages y de la rama `main`. Usa la publicación verificada más reciente y aplica los filtros en el navegador. Si no puede verificar la actualización, conserva los últimos datos válidos y muestra una advertencia.
 
 ---
 
