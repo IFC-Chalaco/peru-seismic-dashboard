@@ -2,8 +2,14 @@ name: Refresh IGP Seismic Feed
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "2-59/5 * * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/igp-seismic-refresh.yml"
+      - ".github/scripts/validate_feed.py"
+      - "seismic_bi_stream/igp_seismic_stream.py"
 
 concurrency:
   group: igp-seismic-refresh-main
@@ -14,20 +20,28 @@ permissions:
 
 jobs:
   refresh-feed:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - name: Checkout
+      - name: Checkout latest main
         uses: actions/checkout@v6
         with:
           ref: main
 
-      - name: Setup Python
-        uses: actions/setup-python@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
-      - name: Run ingestor
+      - name: Check previous publication
+        id: previous
+        run: |
+          python .github/scripts/validate_feed.py >> "$GITHUB_OUTPUT"
+
+      - name: Ingest and validate
+        id: ingest
+        if: github.event_name != 'schedule' || steps.previous.outputs.recent != 'true'
         env:
           IGP_HISTORICAL_SOURCE_URL: ${{ vars.IGP_HISTORICAL_SOURCE_URL }}
           IGP_HISTORICAL_REFRESH_HOURS: ${{ vars.IGP_HISTORICAL_REFRESH_HOURS }}
@@ -39,28 +53,82 @@ jobs:
           IGP_REPORTES_REFRESH_HOURS: ${{ vars.IGP_REPORTES_REFRESH_HOURS }}
           IGP_PREVIEW_ROWS: ${{ vars.IGP_PREVIEW_ROWS }}
         run: |
-          if [ -n "${IGP_HISTORICAL_SOURCE_URL:-}" ]; then
-            python3 seismic_bi_stream/igp_seismic_stream.py \
-              --historical-source "${IGP_HISTORICAL_SOURCE_URL}"
-          else
-            python3 seismic_bi_stream/igp_seismic_stream.py
-          fi
+          for attempt in 1 2 3; do
+            echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
+            echo "::notice::Ingestion attempt $attempt of 3"
+            candidate=$(mktemp -d "$RUNNER_TEMP/igp.XXXXXX")
+            mkdir -p "$candidate/seismic_bi_stream/data"
+            if [ -f seismic_bi_stream/data/state.json ]; then
+              cp seismic_bi_stream/data/state.json "$candidate/seismic_bi_stream/data/"
+            fi
+            started=$(date +%s)
+            if (cd "$candidate" && timeout -k 5s 180s python "$GITHUB_WORKSPACE/seismic_bi_stream/igp_seismic_stream.py") &&
+               python .github/scripts/validate_feed.py --candidate "$candidate" --started "$started" >> "$GITHUB_OUTPUT"; then
+              cp -r "$candidate/docs/data" docs/
+              cp -r "$candidate/seismic_bi_stream/exports" seismic_bi_stream/
+              cp "$candidate/seismic_bi_stream/data/state.json" seismic_bi_stream/data/
+              exit 0
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::Ingestion or validation failed three times. Keeping the previous feed."
+              exit 1
+            fi
+            echo "::warning::Retrying ingestion in $((attempt * 15)) seconds"
+            sleep "$((attempt * 15))"
+          done
 
-      - name: Commit updated feed files
+      - name: Publish validated files
+        id: publish
+        if: steps.ingest.outcome == 'success'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add seismic_bi_stream/data/state.json
-          git add seismic_bi_stream/exports/earthquakes_live.csv
-          git add seismic_bi_stream/exports/earthquakes_live_curated.csv
-          git add seismic_bi_stream/exports/earthquakes_live_preview.csv
-          git add seismic_bi_stream/exports/earthquakes_live.geojson
-          git add docs/data/earthquakes_live_curated.csv
-          git add docs/data/dashboard_meta.json
-          if git diff --staged --quiet; then
-            echo "No data changes to commit."
-          else
-            git commit -m "chore: refresh IGP seismic feed"
-            git pull --rebase origin main
-            git push
-          fi
+          git add seismic_bi_stream/data/state.json \
+            seismic_bi_stream/exports/earthquakes_live{,_curated,_preview}.csv \
+            seismic_bi_stream/exports/earthquakes_live.geojson \
+            docs/data/earthquakes_live_curated.csv docs/data/dashboard_meta.json
+          git commit -m "chore: refresh IGP seismic feed"
+          for attempt in 1 2 3; do
+            echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::Unable to publish after three attempts"
+              exit 1
+            fi
+            echo "::warning::Retrying publication in $((attempt * 10)) seconds"
+            sleep "$((attempt * 10))"
+            if git fetch origin main; then
+              # A lost push response may mean our commit is already on main.
+              if git merge-base --is-ancestor HEAD FETCH_HEAD; then
+                exit 0
+              fi
+              # Only rebase across unrelated changes. Never overwrite a newer feed.
+              if ! git diff --quiet HEAD^ FETCH_HEAD -- docs/data seismic_bi_stream .github/scripts/validate_feed.py; then
+                echo "::error::Feed inputs or outputs changed on main. A fresh ingestion is required."
+                exit 1
+              fi
+              git rebase FETCH_HEAD
+            fi
+          done
+
+      - name: Summarize refresh
+        if: always()
+        env:
+          GAP: ${{ steps.previous.outputs.previous_minutes || 'unknown' }}
+          INGEST: ${{ steps.ingest.outcome }}
+          ATTEMPTS: ${{ steps.ingest.outputs.attempt || '0' }}
+          HEARTBEAT: ${{ steps.ingest.outputs.heartbeat || 'none' }}
+          ROWS: ${{ steps.ingest.outputs.rows || 'none' }}
+          PUBLISH: ${{ steps.publish.outcome }}
+          PUSHES: ${{ steps.publish.outputs.attempt || '0' }}
+        run: |
+          {
+            echo "## IGP refresh ($GITHUB_EVENT_NAME)"
+            echo "- Previous heartbeat age at start (minutes): $GAP"
+            echo "- Ingestion and validation: $INGEST ($ATTEMPTS attempts)"
+            echo "- Validated heartbeat (UTC): $HEARTBEAT"
+            echo "- Curated rows: $ROWS"
+            echo "- Publication: $PUBLISH ($PUSHES attempts)"
+          } >> "$GITHUB_STEP_SUMMARY"

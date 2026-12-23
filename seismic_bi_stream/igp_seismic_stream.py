@@ -1012,8 +1012,10 @@ def fetch_new_features(
             timeout_seconds=timeout_seconds,
             insecure_skip_verify=insecure_skip_verify,
         )
-        batch = payload.get("features") or []
-        if not isinstance(batch, list) or not batch:
+        batch = payload.get("features")
+        if not isinstance(batch, list):
+            raise RuntimeError("ArcGIS response is missing a valid features list.")
+        if not batch:
             break
 
         features.extend(batch)
@@ -1026,9 +1028,9 @@ def fetch_new_features(
                     max_objectid = oid
 
         if max_objectid <= cursor:
-            break
+            raise RuntimeError("ArcGIS returned a page without advancing the object ID.")
         cursor = max_objectid
-        if len(batch) < batch_size:
+        if len(batch) < batch_size and not payload.get("exceededTransferLimit"):
             break
 
     return features
@@ -2004,6 +2006,10 @@ def export_curated_csv(
 def export_dashboard_metadata(
     rows: list[dict[str, Any]],
     meta_path: Path,
+    *,
+    csv_path: Path,
+    last_run_utc: str | None,
+    degraded_sources: list[str],
 ) -> None:
     event_dates = sorted({str(row["event_date_et"]) for row in rows if row.get("event_date_et")})
     generated_at_utc = utc_now_iso()
@@ -2023,6 +2029,9 @@ def export_dashboard_metadata(
     payload = {
         "generated_at_utc": generated_at_utc,
         "generated_at_et": generated_at_et,
+        "last_run_utc": last_run_utc,
+        "csv_sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+        "degraded_sources": degraded_sources,
         "row_count": len(rows),
         "min_event_date_et": event_dates[0] if event_dates else None,
         "max_event_date_et": event_dates[-1] if event_dates else None,
@@ -2228,6 +2237,14 @@ def run_once(
                 insecure_skip_verify=insecure_skip_verify,
             )
             upsert_count, latest_seen = upsert_features(conn, features)
+            # Empty incremental queries are normal. A full backfill must have
+            # live events even when optional sources have populated the DB.
+            if not last_objectid and not conn.execute(
+                "SELECT 1 FROM raw_events WHERE objectid > 0 AND event_ts_utc IS NOT NULL LIMIT 1"
+            ).fetchone():
+                raise RuntimeError("ArcGIS live backfill returned no usable events.")
+            state["last_run_utc"] = utc_now_iso()
+            state["last_run_et"], _, _ = iso_utc_to_zone_fields(state["last_run_utc"], ET_TZ)
 
         if latest_seen > last_objectid:
             state["last_objectid"] = latest_seen
@@ -2238,10 +2255,6 @@ def run_once(
             last_rep_et, _, _ = iso_utc_to_zone_fields(state["reportes_last_refresh_utc"], ET_TZ)
             state["reportes_last_refresh_et"] = last_rep_et
         state["known_fields"] = known_fields
-        state["last_run_utc"] = utc_now_iso()
-        last_run_et, _, _ = iso_utc_to_zone_fields(state["last_run_utc"], ET_TZ)
-        state["last_run_et"] = last_run_et
-        save_state(state_path, state)
 
         csv_path = output_dir / "earthquakes_live.csv"
         curated_csv_path = output_dir / "earthquakes_live_curated.csv"
@@ -2253,9 +2266,21 @@ def run_once(
         curated_rows = build_curated_export_rows(conn)
         write_curated_csv(curated_rows, curated_csv_path)
         write_curated_csv(curated_rows, site_csv_path)
-        export_dashboard_metadata(curated_rows, site_meta_path)
         export_curated_csv(conn, preview_csv_path, limit_rows=preview_rows)
         export_geojson(conn, geojson_path)
+        # Never advance the persisted heartbeat on a failed export. Offline
+        # rebuilds keep the previous live check (or null on a first run).
+        export_dashboard_metadata(
+            curated_rows,
+            site_meta_path,
+            csv_path=site_csv_path,
+            last_run_utc=state.get("last_run_utc"),
+            degraded_sources=[
+                source for source in ("historical", "reportes")
+                if f"{source}_last_error" in state
+            ],
+        )
+        save_state(state_path, state)
 
         return RunSummary(
             new_rows=upsert_count,

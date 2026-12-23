@@ -19,29 +19,34 @@
       <div class="hero-copy">
         <h1>IGP Peru Seismic Monitor</h1>
         <p class="hero-text">
-          This dashboard reads the curated earthquake feed refreshed by GitHub Actions. It combines historical records,
-          annual report data, and the latest live feed into a single public website with filters in Eastern Time.
+          Explore earthquakes across Peru from IGP records, annual reports and the live feed. All times are Eastern (ET).
         </p>
         <p class="hero-credit">Created by: Carlos Guanilo</p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="https://github.com/IFC-Chalaco/peru-seismic-dashboard" target="_blank" rel="noreferrer">Open repository</a>
           <button id="sound-toggle" class="btn btn-secondary sound-toggle" type="button" aria-pressed="false">Alert sound off</button>
         </div>
-        <p class="hero-monitor-note">Live event toasts appear while this tab stays open and watching the feed.</p>
+        <p class="hero-monitor-note">This tab checks for published updates every minute and alerts you to new events.</p>
       </div>
 
-      <div class="hero-status">
-        <div class="status-note">
-          <span class="status-label">Site sync</span>
-          <strong id="generated-at">Loading data...</strong>
-          <p id="coverage-text">Waiting for published metadata</p>
+      <aside class="hero-status" aria-label="Feed freshness">
+        <div class="feed-heading">
+          <span class="status-label">Feed freshness</span>
+          <button id="check-feed" type="button">Check now</button>
         </div>
-        <div class="status-note">
-          <span class="status-label">Published feed</span>
-          <strong id="row-count">-</strong>
-          <p id="source-text">Curated CSV mirrored into <code>/docs/data</code></p>
+        <div class="feed-reading">
+          <strong id="feed-status" role="status">Checking</strong>
+          <span id="feed-age"></span>
         </div>
-      </div>
+        <dl class="feed-times">
+          <dt>Last IGP check</dt><dd id="last-run">—</dd>
+          <dt>CSV generated</dt><dd id="generated-at">—</dd>
+          <dt>Latest earthquake</dt><dd id="latest-quake">—</dd>
+          <dt>Browser last verified</dt><dd id="last-checked">—</dd>
+        </dl>
+        <p class="feed-coverage"><strong id="row-count">—</strong> events · <span id="coverage-text">Loading coverage…</span></p>
+        <p id="feed-warning" hidden></p>
+      </aside>
     </section>
 
     <section class="summary-grid">
