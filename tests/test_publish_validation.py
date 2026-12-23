@@ -41,8 +41,9 @@ class PublishValidationTest(unittest.TestCase):
         result = gate.validate(self.root, self.when + 5, started=self.when, previous_count=1)
         self.assertEqual(result, (self.stamp, 1))
         self.assertEqual(gate.previous_age(self.root, self.when + 80), 80)
-        self.assertTrue(gate.recently_published(self.root, self.when + 419))
-        self.assertFalse(gate.recently_published(self.root, self.when + 420))
+        self.assertTrue(gate.recently_published(self.root, self.when + 179))
+        self.assertFalse(gate.recently_published(self.root, self.when + 180))
+        self.assertFalse(gate.recently_published(self.root, self.when + 300))
         self.assertFalse(gate.recently_published(self.root, self.when - 10))
 
     def test_no_reuse_of_previous_or_damaged_heartbeat(self):

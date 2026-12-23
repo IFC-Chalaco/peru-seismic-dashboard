@@ -105,6 +105,69 @@ test("initial network failure retries, legacy data never shows a live heartbeat"
   assert.equal(app.state.allRows.length, 1);
 });
 
+function production() {
+  const app = dashboard();
+  app.location = { href: "https://ifc-chalaco.github.io/peru-seismic-dashboard/" };
+  const later = "2026-12-22T16:18:27Z";
+  app.direct = { ...base, generated_at_utc: later, last_run_utc: later, csv_sha256: hash("4.1") };
+  app.directData = "4.1";
+  app.requests = [];
+  const pages = app.fetch;
+  app.fetch = async (url, options) => {
+    app.requests.push(url);
+    if (url.startsWith("./data/")) return pages(url, options);
+    assert.ok(url.startsWith("https://raw.githubusercontent.com/IFC-Chalaco/peru-seismic-dashboard/main/docs/data/"));
+    if (!app.direct) throw new Error("offline");
+    return new Response(url.includes(".json?") ? JSON.stringify(app.direct) : app.directData);
+  };
+  return app;
+}
+
+test("a newer repository export reaches production before Pages without redundant CSV fetches", async () => {
+  const app = production();
+  await app.checkForLiveUpdates();
+  assert.equal(app.state.allRows[0].magnitud, 4.1);
+  assert.equal(app.state.meta.last_run_utc, app.direct.last_run_utc);
+  assert.equal(app.downloads, 0);
+  await app.checkForLiveUpdates();
+  assert.equal(app.requests.filter(url => url.includes(".csv?")).length, 1);
+  const good = app.state.meta;
+  app.direct = null;
+  await app.checkForLiveUpdates();
+  assert.equal(app.state.meta, good);
+  assert.equal(app.state.checkFailed, true);
+  app.metadata = good;
+  app.data = "4.1";
+  await app.checkForLiveUpdates();
+  assert.equal(app.state.checkFailed, false);
+});
+
+test("mismatched repository CSV, invalid timestamp or unavailable mirror falls back to verified Pages", async () => {
+  for (const failure of ["mismatch", "invalid", "unavailable"]) {
+    const app = production();
+    if (failure === "mismatch") app.directData = "4.9";
+    if (failure === "invalid") app.direct.last_run_utc = "bad";
+    if (failure === "unavailable") app.direct = null;
+    await app.checkForLiveUpdates();
+    assert.equal(app.state.allRows[0].magnitud, 3.6);
+    assert.equal(app.state.checkFailed, false);
+  }
+});
+
+test("a newer Pages deployment wins, local and fork previews ignore main", async () => {
+  const app = production();
+  app.direct.generated_at_utc = app.direct.last_run_utc = "2026-12-22T16:12:27Z";
+  await app.checkForLiveUpdates();
+  assert.equal(app.state.allRows[0].magnitud, 3.6);
+  for (const href of ["http://localhost:8080/", "https://ifc-chalaco.github.io/other/"]) {
+    app.location.href = href;
+    app.requests = [];
+    await app.checkForLiveUpdates();
+    assert.equal(app.requests.length, 1);
+    assert.ok(app.requests[0].startsWith("./data/"));
+  }
+});
+
 test("daily series includes empty days and uses six prior days in the same department", () => {
   const app = dashboard();
   const counts = [5, 1, 2, 1, 1, 2, 3, 0, 2, 2, 1, 3, 1];

@@ -29,7 +29,7 @@ async function recover(github, repo, now) {
     run.status !== 'completed' || now - Date.parse(run.created_at) < COOLDOWN * MINUTE
   );
   if (recent) return `Skipped (active or recent run [${recent.id}](${recent.html_url}))`;
-  await github.rest.actions.createWorkflowDispatch({ ...workflow, ref: 'main' });
+  await github.rest.actions.createWorkflowDispatch({ ...workflow, ref: 'main', inputs: { timer: 'true' } });
   return 'Refresh requested';
 }
 

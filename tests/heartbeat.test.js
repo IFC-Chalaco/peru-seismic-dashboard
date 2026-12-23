@@ -32,6 +32,7 @@ async function check({ age = 35, state = JSON.stringify({ last_run_utc: ago(age)
         createWorkflowDispatch(target) {
           assert.equal(target.ref, 'main');
           assert.equal(target.workflow_id, 'igp-seismic-refresh.yml');
+          assert.deepEqual(target.inputs, { timer: 'true' });
           calls.push('dispatch');
           if (denied) throw new Error('403');
         },
