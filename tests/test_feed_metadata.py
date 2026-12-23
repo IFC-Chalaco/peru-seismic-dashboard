@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import sqlite3
 import unittest
 from contextlib import chdir
 from pathlib import Path
@@ -18,6 +19,40 @@ STATE = Path("data/state.json")
 META = Path("docs/data/dashboard_meta.json")
 EVENT = {"objectid": 2534, "code": "2026-876", "fechaevento": 1797901508000,
          "magnitud": 3.6, "ref": "San Gabán, Carabaya"}
+
+
+class CoordinateReconciliationTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        feed.init_db(self.db)
+        self.add(2147, "2026-489")
+        self.add(2145, "2026-488")
+        self.add(-12, "2026-0488", "02:55:35", -9.76, -79.27, 4.5)
+
+    def add(self, oid, code, time="02:56:49", lat=-16.75, lon=-70.69, mag=3.4):
+        payload = {"source_type": "reportes_api"} if oid < 0 else {}
+        self.db.execute(
+            """INSERT INTO raw_events (objectid, code, event_ts_utc, lat, lon, magnitud, ultimo,
+               raw_attributes_json, ingested_at_utc) VALUES (?,?,?,?,?,?,1,?,?)""",
+            (oid, code, f"2026-07-23T{time}Z", lat, lon, mag, json.dumps(payload), "2026-07-24T00:00:00Z"),
+        )
+
+    def test_annual_reports_resolve_reused_live_event_before_preview_and_sort(self):
+        self.add(-13, "2026-0489")
+        self.add(100, "2026-487", "02:56:00")
+        rows = feed.build_curated_export_rows(self.db)
+        self.assertEqual([row["objectid"] for row in rows], [2147, 100, -12])
+        self.assertEqual(feed.build_curated_export_rows(self.db, 2), rows[:2])
+        self.assertEqual(rows[-1]["code"], "2026-488")
+        self.assertEqual((rows[-1]["lat"], rows[-1]["lon"], rows[-1]["magnitud"]), (-9.76, -79.27, 4.5))
+        self.assertEqual(feed.count_rows(self.db), 5)
+
+    def test_dont_override_an_uncorroborated_or_unpublished_report(self):
+        self.assertEqual(feed.build_curated_export_rows(self.db)[1]["objectid"], 2145)
+        self.add(-13, "2026-0489")
+        self.db.execute("UPDATE raw_events SET ultimo=0 WHERE objectid=-12")
+        self.assertEqual(feed.build_curated_export_rows(self.db)[1]["objectid"], 2145)
 
 
 class FeedMetadataTest(unittest.TestCase):

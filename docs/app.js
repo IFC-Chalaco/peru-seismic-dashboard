@@ -22,6 +22,16 @@ const MAG_BANDS = [
   { label: "Extreme", maxExclusive: Infinity, color: "#ff94bc", rag: "Red" },
 ];
 const DEPARTMENT_GRID_SIZE = 1;
+const DEPTH_BINS = [
+  { label: "0-30 km", min: 0, max: 30 },
+  { label: "30-70 km", min: 30, max: 70 },
+  { label: "70-150 km", min: 70, max: 150 },
+  { label: "150-300 km", min: 150, max: 300 },
+  { label: "300+ km", min: 300, max: Infinity },
+];
+const LIMA_HOUR = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "America/Lima", hour: "2-digit", hourCycle: "h23",
+});
 
 const state = {
   allRows: [],
@@ -105,6 +115,16 @@ function cacheElements() {
     "regions",
     "region-note",
     "map-note",
+    "peak-chart",
+    "peak-count",
+    "peak-note",
+    "strongest-note",
+    "strongest-events",
+    "depth-note",
+    "median-depth",
+    "depth-bars",
+    "hour-chart",
+    "hour-note",
     "table-count",
     "recent-events-body",
     "error-banner",
@@ -347,6 +367,7 @@ function parseRow(raw) {
     ragRating: band.rag,
     bandColor: band.color,
     eventMs,
+    peruHour: +LIMA_HOUR.format(eventMs),
   };
 }
 
@@ -450,6 +471,8 @@ function applyFilters() {
   renderSummaryCards(state.scopedRows);
   renderSparks(state.scopedRows);
   renderMagnitudeBands(state.filteredRows);
+  state.analytics = summarizeActivity(state.filteredRows, startDate, endDate);
+  renderActivityDetails(state.analytics);
   renderCharts();
   renderRegions(state.filteredRows);
   renderMap();
@@ -461,6 +484,8 @@ function renderCharts() {
   renderOccurrenceSeries(state.filteredRows, startDate, endDate);
   renderMonthYearSeries(state.scopedRows);
   renderScatterPlot(state.filteredRows);
+  drawActivityBars(elements["peak-chart"], state.analytics.peaks, true);
+  drawActivityBars(elements["hour-chart"], state.analytics.hours, false);
 }
 
 function renderSummaryCards(rows) {
@@ -514,9 +539,9 @@ function renderRegions(rows) {
   }
   const ranked = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 12);
   const inferred = rows.filter(row => row.departamento_key && !row.source.departamento?.trim()).length;
-  const note = inferred ? ` · ${formatNumber(inferred)} locations inferred` : "";
+  const note = inferred ? ` · ${formatNumber(inferred)} region labels inferred` : "";
   elements["region-note"].textContent = rows.length
-    ? `${ranked.length} of ${counts.size} regions · ${formatNumber(rows.length)} events${note}`
+    ? `${ranked.length} of ${counts.size} regions · ${eventCount(rows.length)}${note}`
     : "No regions in the selected range";
   elements.regions.innerHTML = ranked.map(([name, count]) =>
     `<div class="region-row"><span>${escapeHtml(name)}</span>
@@ -533,7 +558,7 @@ function renderOccurrenceSeries(rows, startDate, endDate) {
   for (let i = 0; i < daily.length; i++) {
     if (history[i].label >= elements["start-date"].min) daily[i].mean = rolling[i].value;
   }
-  elements["occurrence-note"].textContent = `${formatNumber(rows.length)} events`;
+  elements["occurrence-note"].textContent = eventCount(rows.length);
   drawLineChart(elements["occurrence-chart"], daily, "#78acff");
 }
 
@@ -555,8 +580,8 @@ function renderScatterPlot(rows) {
   elements["scatter-legend"].innerHTML = MAG_BANDS.filter(b => labels.has(b.label))
     .map(b => `<span><i style="background:${b.color}"></i>${b.label}</span>`).join("");
   elements["scatter-note"].textContent = valid.length > points.length
-    ? `${formatNumber(points.length)} of ${formatNumber(valid.length)} events sampled`
-    : `${formatNumber(valid.length)} events with known magnitude and depth`;
+    ? `${formatNumber(points.length)} of ${eventCount(valid.length)} sampled`
+    : `${eventCount(valid.length)} with known magnitude and depth`;
   drawScatterPlot(elements["scatter-chart"], points);
   drawDepthHeatmap(elements["depth-heatmap-chart"], buildDepthMagnitudeHeatmap(valid));
 }
@@ -600,17 +625,208 @@ function renderSparks(rows) {
   }
 }
 
+function summarizeActivity(rows, startDate, endDate) {
+  const span = (Date.parse(endDate) - Date.parse(startDate)) / 86400000 + 1;
+  const unit = span <= 31 ? "Day" : span <= 150 ? "Week" : span <= 900 ? "Month" : "Year";
+  const peaks = [];
+  for (let day = startDate; day <= endDate;) {
+    const next = unit === "Day" ? shiftIsoDate(day, 1) : unit === "Week" ? shiftIsoDate(day, 7)
+      : unit === "Month" ? shiftMonth(day.slice(0, 7) + "-01", 1) : (+day.slice(0, 4) + 1) + "-01-01";
+    const end = next > endDate ? endDate : shiftIsoDate(next, -1);
+    const label = unit === "Month" ? shortMonthLabel(day.slice(0, 7)) :
+      unit === "Year" ? day.slice(0, 4) : shortDateLabel(day);
+    peaks.push({ label, start: day, end, value: null, event: null, count: 0 });
+    day = next;
+  }
+  const hours = Array.from({ length: 24 }, (_, i) => ({
+    label: String(i).padStart(2, "0"), value: 0,
+  }));
+  const depths = [];
+  const depthCounts = DEPTH_BINS.map(() => 0);
+  const ranked = [];
+  // The verified snapshot is newest first. Walk the time buckets just once.
+  let index = peaks.length - 1;
+  for (const row of rows) {
+    while (index > 0 && row.event_date_et < peaks[index].start) index--;
+    const peak = peaks[index];
+    peak.count++;
+    if (Number.isFinite(row.magnitud)) {
+      ranked.push(row);
+      if (!peak.event || row.magnitud > peak.value) {
+        peak.event = row;
+        peak.value = row.magnitud;
+      }
+    }
+    if (Number.isFinite(row.prof) && row.prof >= 0) {
+      depths.push(row.prof);
+      depthCounts[DEPTH_BINS.findIndex(bin => row.prof < bin.max)]++;
+    }
+    if (Number.isInteger(row.peruHour) && hours[row.peruHour]) hours[row.peruHour].value++;
+  }
+  depths.sort((a, b) => a - b);
+  ranked.sort((a, b) => b.magnitud - a.magnitud || b.eventMs - a.eventMs);
+  const mid = Math.floor(depths.length / 2);
+  const median = !depths.length ? null : depths.length % 2 ? depths[mid] : (depths[mid - 1] + depths[mid]) / 2;
+  return {
+    unit, peaks, hours, depthCounts, median, depthTotal: depths.length, total: rows.length,
+    magnitudeTotal: ranked.length, aboveFive: ranked.filter(row => row.magnitud >= 5).length,
+    strongest: ranked.slice(0, 5),
+  };
+}
+
+function renderActivityDetails(data) {
+  const { total, depthTotal, median, magnitudeTotal } = data;
+  const unitLabel = { Day: "Daily", Week: "7-day", Month: "Monthly", Year: "Annual" }[data.unit];
+  elements["peak-count"].textContent = magnitudeTotal ? `${formatNumber(data.aboveFive)} at M5+` : "";
+  elements["peak-note"].textContent = magnitudeTotal
+    ? `${unitLabel} peaks · ${formatNumber(magnitudeTotal)} known magnitude${magnitudeTotal === 1 ? "" : "s"} · Gaps have no recorded magnitude`
+    : "No known magnitudes in this selection";
+  elements["strongest-note"].textContent = !magnitudeTotal ? "No events with a known magnitude"
+    : state.map ? "Select an earthquake to locate its epicenter" : "Map unavailable";
+  const list = elements["strongest-events"];
+  list.replaceChildren();
+  data.strongest.forEach(row => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "event-link";
+    button.innerHTML = `<b>M ${row.magnitud.toFixed(1)}</b><span>${escapeHtml(displayRegion(row))}
+      <small>${formatTemporalLabel(row.event_date_et)} · ${escapeHtml(row.event_time_et)} ET</small></span>`;
+    button.disabled = !state.map || !validEpicenter(row);
+    if (!button.disabled) {
+      button.insertAdjacentHTML("beforeend", '<span aria-hidden="true">↗</span>');
+      button.onclick = () => locateEvent(row);
+    }
+    list.appendChild(button);
+  });
+  elements["median-depth"].textContent = median === null ? "" : `Median ${+median.toFixed(1)} km`;
+  elements["depth-note"].textContent = depthTotal
+    ? `Share of ${eventCount(depthTotal)} with known depth` : "No known depths in this selection";
+  elements["depth-bars"].innerHTML = !depthTotal ? "" : DEPTH_BINS.map((bin, i) => {
+    const n = data.depthCounts[i];
+    const share = n * 100 / depthTotal;
+    const label = Number.isFinite(bin.max) ? `${bin.min}–&lt;${bin.max} km` : bin.label;
+    return `<div class="band-row">
+      <span>${label}</span><div class="bar"><span style="width:${share}%"></span></div>
+      <strong>${formatNumber(n)}</strong>
+      <span class="band-share">${n && share < .1 ? "&lt;0.1" : share.toFixed(1)}%</span>
+    </div>`;
+  }).join("");
+  elements["hour-note"].textContent = total
+    ? `${eventCount(total)} · Lima time (24 h) · Selected dates in ET` : "No events in this selection";
+}
+
+function drawActivityBars(svg, series, isPeak) {
+  const box = frame(svg, 38, 31);
+  const max = Math.max(0, ...series.map(p => p.value ?? 0));
+  if (isPeak ? !series.some(p => p.event) : !max) {
+    svg.appendChild(emptyText(svg, isPeak ? "No magnitude data" : "No recorded events"));
+    return;
+  }
+  const steps = isPeak ? 4 : Math.min(max, 4);
+  const upper = isPeak ? Math.max(8, Math.ceil(max / 4) * 4) : Math.ceil(max / steps) * steps;
+  const y = drawGrid(svg, box, upper, steps);
+  const width = box.right - box.left;
+  const step = width / series.length;
+  const barWidth = Math.min(42, step * .7);
+  const indices = buildTickIndices(series.length, Math.max(2, Math.floor(width / (isPeak ? 77 : 38))));
+  series.forEach((p, i) => {
+    const cx = box.left + (i + .5) * step;
+    if (indices.includes(i)) {
+      const anchor = step >= (isPeak ? 52 : 20) ? "middle"
+        : i === 0 ? "start" : i === series.length - 1 ? "end" : "middle";
+      tick(svg, cx, box.h - 6, p.label, anchor);
+    }
+    const title = !isPeak ? p.label + ":00 – " + p.label + ":59 · Peru"
+      : p.start === p.end ? formatTemporalLabel(p.start)
+      : formatTemporalLabel(p.start) + " – " + formatTemporalLabel(p.end);
+    const n = isPeak ? p.count : p.value;
+    const count = eventCount(n);
+    const description = !isPeak ? count : p.event
+      ? `Peak M ${p.value.toFixed(1)} · ${count} · ${escapeHtml(displayRegion(p.event))}`
+      : n ? "Magnitude unavailable" : "No events";
+    const clickable = isPeak && state.map && p.event && validEpicenter(p.event);
+    const mark = svgNode("g", {
+      role: clickable ? "button" : "img", tabindex: 0,
+      "aria-label": title + ": " + description + (clickable ? ". Show on map" : ""),
+      class: "activity-mark",
+    });
+    mark.appendChild(svgNode("rect", {
+      x: box.left + step * i, y: box.top, width: step, height: box.bottom - box.top,
+      fill: "transparent", class: "bar-target",
+    }));
+    if (p.value !== null) {
+      const top = y(p.value);
+      mark.appendChild(svgNode("rect", {
+        x: cx - barWidth / 2, y: top, width: barWidth, height: box.bottom - top,
+        rx: Math.min(3, barWidth / 4), fill: isPeak ? "#ffba77" : "#84adff",
+      }));
+    }
+    const show = event => showTooltip(event, tooltipMarkup(title, description));
+    attachTooltip(mark, show);
+    mark.onfocus = () => {
+      const rect = svg.getBoundingClientRect();
+      show({ clientX: rect.left + cx, clientY: rect.top + y(p.value || 0) });
+    };
+    if (clickable) {
+      mark.onclick = () => locateEvent(p.event);
+      mark.onkeydown = event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          locateEvent(p.event);
+        }
+      };
+    }
+    svg.appendChild(mark);
+  });
+}
+
+// Broad Peru catalog envelope, including offshore and neighboring-country reports.
+// Do not swap axes, clamp to a border or substitute an inferred department center.
+function validEpicenter({ lat, lon }) {
+  return Number.isFinite(lat) && Number.isFinite(lon) &&
+    lat >= -30 && lat <= 5 && lon >= -90 && lon <= -60;
+}
+
+function displayRegion(row) {
+  if (!row.departamento) return "Unknown";
+  return row.source.departamento?.trim() ? row.departamento : row.departamento + " (inferred)";
+}
+
+function coordinateLabel(row) {
+  return validEpicenter(row) ? `${row.lat}°, ${row.lon}°` : "Unavailable";
+}
+
+function locateEvent(row) {
+  if (!state.map || !validEpicenter(row)) return;
+  hideTooltip();
+  const position = [row.lat, row.lon];
+  state.map.setView(position, 8, { animate: false });
+  if (state.focusMarker) state.markerLayer.removeLayer(state.focusMarker);
+  state.focusMarker = L.circleMarker(position, {
+    renderer: state.renderer, radius: 10, color: "#ffffff",
+    weight: 2, fillColor: row.bandColor, fillOpacity: .95,
+  }).addTo(state.markerLayer);
+  state.focusMarker.bindPopup(buildPopupMarkup(row), { maxWidth: 265 }).openPopup();
+  const map = document.getElementById("map");
+  map.focus({ preventScroll: true });
+  map.scrollIntoView({ block: "center" });
+}
+
 function renderMap() {
   if (!state.map || !state.markerLayer) {
     return;
   }
 
   state.map.invalidateSize();
+  state.map.closePopup();
   state.markerLayer.clearLayers();
-  const mappableRows = state.filteredRows.filter((row) => Number.isFinite(row.lat) && Number.isFinite(row.lon));
+  state.focusMarker = null;
+  const mappableRows = state.filteredRows.filter(validEpicenter);
+  const omitted = state.filteredRows.length - mappableRows.length;
 
   if (!mappableRows.length) {
-    elements["map-note"].textContent = "No geocoded events match the current filter.";
+    elements["map-note"].textContent = omitted
+      ? `No usable coordinates for ${eventCount(omitted)}` : "No events match the current filter.";
     state.map.setView(PERU_VIEW.center, PERU_VIEW.zoom);
     return;
   }
@@ -618,7 +834,7 @@ function renderMap() {
   const displayRows = mappableRows.slice(0, MAP_LIMIT);
   const bounds = [];
 
-  displayRows.forEach((row) => {
+  displayRows.slice().reverse().forEach((row) => {
     const marker = L.circleMarker([row.lat, row.lon], {
       renderer: state.renderer,
       radius: markerRadius(row.magnitud),
@@ -627,7 +843,7 @@ function renderMap() {
       fillColor: row.bandColor,
       fillOpacity: 0.78,
     });
-    marker.bindPopup(buildPopupMarkup(row), { maxWidth: 320 });
+    marker.bindPopup(buildPopupMarkup(row), { maxWidth: 265 });
     marker.addTo(state.markerLayer);
     bounds.push([row.lat, row.lon]);
   });
@@ -640,8 +856,10 @@ function renderMap() {
 
   elements["map-note"].textContent =
     displayRows.length < mappableRows.length
-      ? `Showing the most recent ${formatNumber(displayRows.length)} mapped events out of ${formatNumber(mappableRows.length)} filtered events.`
+      ? `Showing the most recent ${formatNumber(displayRows.length)} mapped events out of ${formatNumber(mappableRows.length)} valid coordinates.`
+      : mappableRows.length === 1 ? "1 mapped event matches the current filter."
       : `${formatNumber(mappableRows.length)} mapped events match the current filter.`;
+  if (omitted) elements["map-note"].textContent += ` ${formatNumber(omitted)} missing or outside the catalog area.`;
 }
 
 function renderRecentEvents() {
@@ -649,7 +867,7 @@ function renderRecentEvents() {
   tbody.innerHTML = "";
 
   if (!state.filteredRows.length) {
-    tbody.innerHTML = '<tr><td colspan="7">No events match the current filter.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8">No events match the current filter.</td></tr>';
     elements["table-count"].textContent = "0 rows";
     return;
   }
@@ -663,13 +881,22 @@ function renderRecentEvents() {
       <td>${Number.isFinite(row.magnitud) ? `M ${row.magnitud.toFixed(1)}` : "--"}</td>
       <td>${Number.isFinite(row.prof) ? `${row.prof} km` : "--"}</td>
       <td><span class="band-inline"><span class="band-inline-dot" style="background:${row.bandColor}"></span>${escapeHtml(row.magnitudeBand)}</span></td>
-      <td>${escapeHtml(row.departamento || "--")}</td>
+      <td>${escapeHtml(displayRegion(row))}</td>
+      <td class="coordinates">${coordinateLabel(row)}</td>
       <td>${escapeHtml(row.referencia || "--")}</td>
     `;
+    if (state.map && validEpicenter(row)) {
+      const location = document.createElement("button");
+      location.type = "button";
+      location.textContent = coordinateLabel(row);
+      location.setAttribute("aria-label", `Show ${row.code || row.event_ts_utc} on map: ${coordinateLabel(row)}`);
+      location.onclick = () => locateEvent(row);
+      tr.querySelector(".coordinates").replaceChildren(location);
+    }
     tbody.appendChild(tr);
   });
 
-  elements["table-count"].textContent = `Showing ${rows.length} most recent events`;
+  elements["table-count"].textContent = `Showing ${eventCount(rows.length)} · Most recent first`;
 }
 
 function updateFilterSummary(startDate, endDate, department) {
@@ -761,8 +988,9 @@ function magnitudeBand(magnitude) {
 function buildPopupMarkup(row) {
   return `
     <div class="map-popup">
-      <strong>${escapeHtml(row.code || "Unknown event")} · ${Number.isFinite(row.magnitud) ? `M ${row.magnitud.toFixed(1)}` : "Magnitude unavailable"}</strong>
-      <div>${escapeHtml(row.referencia || row.departamento || "No reference available")}</div>
+      <strong>${escapeHtml(row.code || "Historical event")} · ${Number.isFinite(row.magnitud) ? `M ${row.magnitud.toFixed(1)}` : "Magnitude unavailable"}</strong>
+      <div>${escapeHtml(row.referencia || displayRegion(row))}</div>
+      <div class="map-coords">Lat, lon: ${coordinateLabel(row)}</div>
       <div class="meta-line">${escapeHtml(row.event_date_et)} ${escapeHtml(row.event_time_et || "--")} ET</div>
       <div class="meta-line">${escapeHtml(row.magnitudeBand)} · ${escapeHtml(row.ragRating)} · Depth ${Number.isFinite(row.prof) ? `${row.prof} km` : "--"}</div>
     </div>
@@ -834,13 +1062,7 @@ function buildRollingAverageSeries(series, windowSize) {
 }
 
 function buildDepthMagnitudeHeatmap(rows) {
-  const depthBins = [
-    { label: "0-30 km", min: 0, max: 30 },
-    { label: "30-70 km", min: 30, max: 70 },
-    { label: "70-150 km", min: 70, max: 150 },
-    { label: "150-300 km", min: 150, max: 300 },
-    { label: "300+ km", min: 300, max: Infinity },
-  ];
+  const depthBins = DEPTH_BINS;
   const magnitudeBins = MAG_BANDS;
 
   const cells = depthBins.map((depthBin) =>
@@ -1059,7 +1281,7 @@ function drawDepthHeatmap(target, heatmap) {
   const vertical = target.clientWidth < 550;
   const { depthBins, magnitudeBins, cells, totalCount } = heatmap;
   elements["depth-heatmap-note"].textContent = totalCount
-    ? `Share within each depth band · ${formatNumber(totalCount)} events` : "No known depths and magnitudes";
+    ? `Share within each depth band · ${eventCount(totalCount)}` : "No known depths and magnitudes";
   if (!totalCount) return;
   const grid = document.createElement("div");
   grid.className = "heat-grid";
@@ -1326,7 +1548,7 @@ function inferDepartmentFromReference(reference) {
 function buildDepartmentGrid(rows) {
   const grid = new Map();
   rows.forEach((row) => {
-    if (!row.departamento_key || !Number.isFinite(row.lat) || !Number.isFinite(row.lon)) {
+    if (!row.departamento_key || !validEpicenter(row)) {
       return;
     }
     const key = departmentCellKey(row.lat, row.lon);
@@ -1340,7 +1562,7 @@ function buildDepartmentGrid(rows) {
 }
 
 function inferDepartmentFromGrid(lat, lon, grid) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !grid.size) {
+  if (!validEpicenter({ lat, lon }) || !grid.size) {
     return "";
   }
 
@@ -1537,6 +1759,10 @@ function renderFreshness() {
     warning.textContent = "Recent earthquakes may be missing from the map and counts.";
   }
   if (state.allRows.length) renderSummaryCards(state.scopedRows);
+}
+
+function eventCount(n) {
+  return `${formatNumber(n)} event${n === 1 ? "" : "s"}`;
 }
 
 function formatNumber(value) {

@@ -8,10 +8,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=analytics-3" />
   <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script defer src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
-  <script defer src="./app.js"></script>
+  <script defer src="./app.js?v=analytics-2"></script>
 </head>
 <body>
   <main class="page-shell">
@@ -133,6 +133,38 @@
       </article>
     </section>
 
+    <section class="grid main-grid" aria-label="Magnitude peaks">
+      <article class="panel chart-panel">
+        <div class="panel-head">
+          <h2>Peak magnitude over time</h2>
+          <span class="stat" id="peak-count"></span>
+        </div>
+        <p class="note" id="peak-note"></p>
+        <svg id="peak-chart" class="chart" role="group" aria-label="Maximum magnitude in each period"></svg>
+      </article>
+      <article class="panel chart-panel">
+        <h2>Strongest earthquakes</h2>
+        <p class="note" id="strongest-note"></p>
+        <div id="strongest-events"></div>
+      </article>
+    </section>
+
+    <section class="grid" aria-label="Event distributions">
+      <article class="panel chart-panel">
+        <div class="panel-head">
+          <h2>Events by depth</h2>
+          <span class="stat" id="median-depth"></span>
+        </div>
+        <p class="note" id="depth-note"></p>
+        <div id="depth-bars"></div>
+      </article>
+      <article class="panel chart-panel">
+        <h2>Events by hour in Peru</h2>
+        <p class="note" id="hour-note"></p>
+        <svg id="hour-chart" class="chart" role="group" aria-label="Event counts by local hour in Peru"></svg>
+      </article>
+    </section>
+
     <section class="grid" aria-label="Depth analysis">
       <article class="panel chart-panel">
         <h2>Magnitude vs. depth</h2>
@@ -161,12 +193,13 @@
               <th>Depth</th>
               <th>Magnitude band</th>
               <th>Department</th>
+              <th>Epicenter (lat, lon)</th>
               <th>Reference</th>
             </tr>
           </thead>
           <tbody id="recent-events-body">
             <tr>
-              <td colspan="7">Loading events...</td>
+              <td colspan="8">Loading events...</td>
             </tr>
           </tbody>
         </table>

@@ -1882,19 +1882,53 @@ def export_csv(conn: sqlite3.Connection, csv_path: Path) -> int:
     return len(rows)
 
 
+def repeated_live_ids(rows: list[sqlite3.Row]) -> set[int]:
+    """Reject a copied live event only if two published reports disambiguate it."""
+    reports: dict[str, list[sqlite3.Row]] = {}
+    live: dict[tuple[Any, ...], dict[str, int]] = {}
+
+    def signature(row: sqlite3.Row) -> tuple[Any, ...]:
+        return row["event_ts_utc"], row["lat"], row["lon"], row["magnitud"]
+
+    for row in rows:
+        code = canonical_event_code(row["code"])
+        if not code or None in signature(row):
+            continue
+        if row["is_report"] and row["ultimo"] == 1:
+            reports.setdefault(code, []).append(row)
+        elif row["objectid"] > 0:
+            live.setdefault(signature(row), {})[code] = row["objectid"]
+
+    rejected = set()
+    for event, codes in live.items():
+        if len(codes) < 2:
+            continue
+        # Leave ambiguous duplicates and ordinary live/report revisions alone.
+        confirmed = [code for code in codes if len(reports.get(code, [])) == 1
+                     and signature(reports[code][0]) == event]
+        if len(confirmed) != 1:
+            continue
+        for code in codes:
+            if code == confirmed[0] or len(reports.get(code, [])) != 1:
+                continue
+            report = reports[code][0]
+            if (report["event_ts_utc"] != event[0]
+                    and (report["lat"], report["lon"]) != event[1:3]
+                    and -90 <= report["lat"] <= 90 and -180 <= report["lon"] <= 180
+                    and (report["lat"], report["lon"]) != (0, 0)):
+                rejected.add(codes[code])
+                print(f"Using distinct annual report for {code}; live event repeats {confirmed[0]}",
+                      file=sys.stderr)
+    return rejected
+
+
 def build_curated_export_rows(
     conn: sqlite3.Connection,
     limit_rows: int | None = None,
 ) -> list[dict[str, Any]]:
     conn.row_factory = sqlite3.Row
-    limit_clause = ""
-    query_params: tuple[Any, ...] = ()
-    if limit_rows is not None and limit_rows > 0:
-        limit_clause = "LIMIT ?"
-        query_params = (int(limit_rows),)
-
     rows = conn.execute(
-        f"""
+        """
         SELECT
             objectid,
             code,
@@ -1909,18 +1943,23 @@ def build_curated_export_rows(
             referencia,
             ultimo,
             reporte,
-            ingested_at_utc
+            ingested_at_utc,
+            CASE WHEN code IS NOT NULL AND json_valid(raw_attributes_json)
+                 THEN json_extract(raw_attributes_json, '$.source_type') = 'reportes_api'
+                 ELSE 0 END AS is_report
         FROM raw_events
         WHERE COALESCE(TRIM(event_ts_utc), '') <> ''
         ORDER BY event_ts_utc DESC, objectid DESC
-        {limit_clause}
-        """,
-        query_params,
+        """
     ).fetchall()
+
+    rejected = repeated_live_ids(rows)
 
     curated_rows: list[dict[str, Any]] = []
     seen_keys: set[tuple[Any, ...]] = set()
     for row in rows:
+        if row["objectid"] in rejected:
+            continue
         code_value = str(row["code"]).strip() if row["code"] is not None else ""
         canonical_code = canonical_event_code(code_value)
         if canonical_code:
@@ -1962,6 +2001,8 @@ def build_curated_export_rows(
                 "ingested_at_utc": row["ingested_at_utc"],
             }
         )
+        if limit_rows and 0 < limit_rows <= len(curated_rows):
+            break
     return curated_rows
 
 
@@ -2266,7 +2307,7 @@ def run_once(
         curated_rows = build_curated_export_rows(conn)
         write_curated_csv(curated_rows, curated_csv_path)
         write_curated_csv(curated_rows, site_csv_path)
-        export_curated_csv(conn, preview_csv_path, limit_rows=preview_rows)
+        write_curated_csv(curated_rows[:preview_rows], preview_csv_path)
         export_geojson(conn, geojson_path)
         # Never advance the persisted heartbeat on a failed export. Offline
         # rebuilds keep the previous live check (or null on a first run).
