@@ -1,6 +1,6 @@
 {
-  "historical_last_refresh_et": "2026-12-23T16:06:32-05:00",
-  "historical_last_refresh_utc": "2026-12-23T21:06:32Z",
+  "historical_last_refresh_et": "2026-12-23T16:11:28-05:00",
+  "historical_last_refresh_utc": "2026-12-23T21:11:28Z",
   "historical_source": "https://www.datosabiertos.gob.pe/sites/default/files/Catalogo1960_2023.xlsx",
   "known_fields": {
     "code": "esriFieldTypeString",
@@ -24,11 +24,11 @@
     "ultimo": "esriFieldTypeString"
   },
   "last_objectid": 2538,
-  "last_run_et": "2026-12-23T16:06:35-05:00",
-  "last_run_utc": "2026-12-23T21:06:35Z",
+  "last_run_et": "2026-12-23T16:11:32-05:00",
+  "last_run_utc": "2026-12-23T21:11:32Z",
   "reportes_base_url": "https://ultimosismo.igp.gob.pe/api/ultimo-sismo/ajaxb",
   "reportes_end_year": 2026,
-  "reportes_last_refresh_et": "2026-12-23T16:06:33-05:00",
-  "reportes_last_refresh_utc": "2026-12-23T21:06:33Z",
+  "reportes_last_refresh_et": "2026-12-23T16:11:29-05:00",
+  "reportes_last_refresh_utc": "2026-12-23T21:11:29Z",
   "reportes_start_year": 2020
 }
